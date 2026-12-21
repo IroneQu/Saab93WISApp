@@ -28,11 +28,42 @@ data class BookmarkEntry(
     val title: String
 )
 
+data class FtDtcHit(
+    val modelYear: Int,
+    val ecmName: String,
+    val dtcRaw: String,
+    val symptom: String,
+    val stepZip: String,
+    val entryId: String,
+    val resolveStatus: String
+)
+
+data class FtEdge(
+    val label: String,
+    val cmd: String,
+    val toStep: String,
+    val toNode: String,
+    val resolveStatus: String
+)
+
+data class FtNodeDetail(
+    val stepZip: String,
+    val nodeId: String,
+    val title: String,
+    val bodyText: String,
+    val bodyHtml: String,
+    val question: String,
+    val edges: List<FtEdge>,
+    val assets: List<String>
+)
+
 data class SetupStatus(
     val hasDb: Boolean = false,
     val hasZip: Boolean = false,
+    val hasFtDb: Boolean = false,
     val dbSizeMb: Long = 0,
-    val zipSizeMb: Long = 0
+    val zipSizeMb: Long = 0,
+    val ftDbSizeMb: Long = 0
 ) {
     val isReady: Boolean get() = hasDb && hasZip
 }
@@ -44,9 +75,9 @@ data class WisUiState(
     val importLabel: String = "",
     val importProgress: Float? = null,
     val importError: String? = null,
+    val language: String = "en",
     val years: List<String> = emptyList(),
     val selectedYear: String = "",
-    val childrenCache: Map<Long, List<TreeNode>> = emptyMap(),
     val expandedIds: Set<Long> = emptySet(),
     val visibleRows: List<VisibleTreeRow> = emptyList(),
     val highlightNodeId: Long? = null,
@@ -60,5 +91,13 @@ data class WisUiState(
     val currentDocTitle: String? = null,
     val docLoadToken: Pair<String, Int>? = null,
     val pendingDrawerOpen: Boolean = false,
-    val pendingScrollToNodeId: Long? = null
+    val pendingScrollToNodeId: Long? = null,
+    // FaultTrace
+    val showFaultTrace: Boolean = false,
+    val ftQuery: String = "",
+    val ftResults: List<FtDtcHit> = emptyList(),
+    val ftIsSearching: Boolean = false,
+    val ftCurrentNode: FtNodeDetail? = null,
+    val ftBackStack: List<Pair<String, String>> = emptyList(),
+    val ftError: String? = null
 )

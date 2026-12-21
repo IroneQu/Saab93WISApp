@@ -16,6 +16,8 @@ class WisDatabase private constructor(private val db: SQLiteDatabase) : Closeabl
                 null,
                 SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS
             )
+            sqlDb.rawQuery("PRAGMA cache_size = -16384", null).close()
+            sqlDb.rawQuery("PRAGMA temp_store = MEMORY", null).close()
             return WisDatabase(sqlDb)
         }
     }
@@ -99,7 +101,6 @@ class WisDatabase private constructor(private val db: SQLiteDatabase) : Closeabl
 
         val merged = LinkedHashMap<String, SearchHit>()
 
-        // 1. Szybkie wyszukiwanie w tytułach, ścieżkach, kodach DTC i <sisub>
         val whereParts = StringBuilder("year = ?")
         val args = mutableListOf(year)
         for (tok in tokens) {
@@ -129,7 +130,6 @@ class WisDatabase private constructor(private val db: SQLiteDatabase) : Closeabl
             }
         }
 
-        // 2. Pełny tekst procedur HTML przez FTS4
         val ftsTokens = tokens.filter { it.length >= 2 }
         if (includeFullText && ftsTokens.isNotEmpty() && merged.size < limit) {
             val matchQuery = ftsTokens.joinToString(" ") { "$it*" }

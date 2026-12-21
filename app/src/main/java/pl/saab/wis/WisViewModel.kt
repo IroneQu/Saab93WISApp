@@ -23,12 +23,15 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
         private const val PREFS_NAME = "saab_wis_prefs"
         private const val KEY_YEAR = "selected_year"
         private const val KEY_BOOKMARKS = "bookmarks"
+        private const val KEY_LANG = "lang"
         const val ASSET_HOST_PREFIX = "https://appassets.androidplatform.net/wis/docs/"
     }
 
     private val storage = WisStorage(application)
     private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val childrenCache = mutableMapOf<Long, List<TreeNode>>()
     private var searchJob: Job? = null
+    private var ftSearchJob: Job? = null
     private var loadSeq = 0
 
     var ui by mutableStateOf(WisUiState())
@@ -36,17 +39,19 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         val savedBookmarks = loadBookmarks()
-        ui = ui.copy(bookmarks = savedBookmarks)
+        val savedLang = prefs.getString(KEY_LANG, "en") ?: "en"
+        ui = ui.copy(bookmarks = savedBookmarks, language = savedLang)
         refreshDataState()
     }
 
     fun zipFile(): ZipFile? = storage.zipFile
+    fun ftDatabase(): FaultTraceDatabase? = storage.ftDatabase
 
     private fun refreshDataState() {
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 val st = storage.getStatus()
-                val ready = if (st.isReady) storage.openAllIfAvailable() else false
+                val ready = storage.openAllIfAvailable()
                 val db = if (ready) storage.database else null
                 val years = db?.getYears().orEmpty()
                 val savedYear = prefs.getString(KEY_YEAR, null)
@@ -64,14 +69,19 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
             }
             val (st, years, yearRoots) = loaded
             val (activeYear, roots) = yearRoots
-            val cache = if (activeYear.isNotEmpty()) mapOf(0L to roots) else emptyMap()
+            childrenCache.clear()
+            if (activeYear.isNotEmpty()) {
+                childrenCache[0L] = roots
+            }
+            val rows = withContext(Dispatchers.Default) {
+                buildVisibleRows(roots, emptySet(), childrenCache)
+            }
             ui = ui.copy(
                 setup = st,
                 years = years,
                 selectedYear = activeYear,
-                childrenCache = cache,
                 expandedIds = emptySet(),
-                visibleRows = buildVisibleRows(roots, emptySet(), cache),
+                visibleRows = rows,
                 highlightNodeId = null
             )
         }
@@ -79,7 +89,11 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
 
     fun importFile(uri: Uri, targetName: String) {
         if (ui.isImporting) return
-        val label = if (targetName == WisStorage.DB_NAME) "Kopiowanie wis.db..." else "Kopiowanie wis_assets.zip..."
+        val label = when (targetName) {
+            WisStorage.DB_NAME -> "Kopiowanie wis.db..."
+            WisStorage.ZIP_NAME -> "Kopiowanie wis_assets.zip..."
+            else -> "Kopiowanie wis_ft.db..."
+        }
         if (targetName == WisStorage.ZIP_NAME) {
             ui = ui.copy(docLoadToken = null, currentDocFile = null, currentDocTitle = null)
         }
@@ -118,18 +132,43 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
     fun closeReimport() { ui = ui.copy(showSetupOverlay = false, importError = null) }
     fun clearError() { ui = ui.copy(importError = null) }
 
+    fun toggleLanguage() {
+        val next = if (ui.language == "pl") "en" else "pl"
+        prefs.edit().putString(KEY_LANG, next).apply()
+        ui = ui.copy(language = next)
+
+        val curFt = ui.ftCurrentNode
+        if (curFt != null) {
+            val ftDb = storage.ftDatabase ?: return
+            viewModelScope.launch {
+                val reloaded = withContext(Dispatchers.IO) {
+                    ftDb.getNode(curFt.stepZip, curFt.nodeId, next)
+                }
+                if (reloaded != null && ui.language == next) {
+                    ui = ui.copy(ftCurrentNode = reloaded)
+                }
+            }
+        } else if (ui.showFaultTrace && ui.ftQuery.trim().isNotEmpty()) {
+            runFtSearch(ui.ftQuery, next)
+        }
+    }
+
     fun selectYear(year: String) {
         if (year == ui.selectedYear) return
         prefs.edit().putString(KEY_YEAR, year).apply()
         val db = storage.database ?: return
         viewModelScope.launch {
-            val roots = withContext(Dispatchers.IO) { db.getChildren(year, 0L) }
-            val cache = mapOf(0L to roots)
+            val (roots, rows) = withContext(Dispatchers.IO) {
+                val r = db.getChildren(year, 0L)
+                val cacheSnapshot = mapOf(0L to r)
+                r to buildVisibleRows(r, emptySet(), cacheSnapshot)
+            }
+            childrenCache.clear()
+            childrenCache[0L] = roots
             ui = ui.copy(
                 selectedYear = year,
-                childrenCache = cache,
                 expandedIds = emptySet(),
-                visibleRows = buildVisibleRows(roots, emptySet(), cache),
+                visibleRows = rows,
                 highlightNodeId = null
             )
             if (ui.searchQuery.trim().length >= 2) {
@@ -143,46 +182,57 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
         val expanded = ui.expandedIds.toMutableSet()
         if (!expanded.add(node.id)) {
             expanded.remove(node.id)
-            val roots = ui.childrenCache[0L].orEmpty()
-            ui = ui.copy(
-                expandedIds = expanded,
-                visibleRows = buildVisibleRows(roots, expanded, ui.childrenCache)
-            )
+            val roots = childrenCache[0L].orEmpty()
+            val snapshot = childrenCache.toMap()
+            viewModelScope.launch {
+                val rows = withContext(Dispatchers.Default) {
+                    buildVisibleRows(roots, expanded, snapshot)
+                }
+                ui = ui.copy(expandedIds = expanded, visibleRows = rows)
+            }
             return
         }
 
-        val cached = ui.childrenCache[node.id]
+        val cached = childrenCache[node.id]
         if (cached != null) {
-            val roots = ui.childrenCache[0L].orEmpty()
-            ui = ui.copy(
-                expandedIds = expanded,
-                visibleRows = buildVisibleRows(roots, expanded, ui.childrenCache)
-            )
+            val roots = childrenCache[0L].orEmpty()
+            val snapshot = childrenCache.toMap()
+            viewModelScope.launch {
+                val rows = withContext(Dispatchers.Default) {
+                    buildVisibleRows(roots, expanded, snapshot)
+                }
+                ui = ui.copy(expandedIds = expanded, visibleRows = rows)
+            }
             return
         }
 
         val db = storage.database ?: return
         val yr = ui.selectedYear
+        val roots = childrenCache[0L].orEmpty()
         viewModelScope.launch {
             val children = withContext(Dispatchers.IO) { db.getChildren(yr, node.id) }
             if (ui.selectedYear != yr) return@launch
-            val newCache = ui.childrenCache + (node.id to children)
-            val roots = newCache[0L].orEmpty()
-            ui = ui.copy(
-                childrenCache = newCache,
-                expandedIds = expanded,
-                visibleRows = buildVisibleRows(roots, expanded, newCache)
-            )
+            childrenCache[node.id] = children
+            val snapshot = childrenCache.toMap()
+            val rows = withContext(Dispatchers.Default) {
+                buildVisibleRows(roots, expanded, snapshot)
+            }
+            ui = ui.copy(expandedIds = expanded, visibleRows = rows)
         }
     }
 
     fun collapseAll() {
-        val roots = ui.childrenCache[0L].orEmpty()
-        ui = ui.copy(
-            expandedIds = emptySet(),
-            visibleRows = buildVisibleRows(roots, emptySet(), ui.childrenCache),
-            highlightNodeId = null
-        )
+        val roots = childrenCache[0L].orEmpty()
+        viewModelScope.launch {
+            val rows = withContext(Dispatchers.Default) {
+                buildVisibleRows(roots, emptySet(), emptyMap())
+            }
+            ui = ui.copy(
+                expandedIds = emptySet(),
+                visibleRows = rows,
+                highlightNodeId = null
+            )
+        }
     }
 
     fun setDrawerTab(tab: Int) {
@@ -237,6 +287,7 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
         val url = "$ASSET_HOST_PREFIX$base?y=$yr$frag"
         loadSeq += 1
         ui = ui.copy(
+            showFaultTrace = false,
             currentDocFile = base,
             currentDocTitle = title,
             docLoadToken = url to loadSeq
@@ -271,16 +322,19 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
             } ?: return@launch
 
             val (chain, loaded) = result
-            val newCache = ui.childrenCache + loaded
+            childrenCache.putAll(loaded)
             val newExpanded = ui.expandedIds + chain
-            val roots = newCache[0L].orEmpty()
+            val roots = childrenCache[0L].orEmpty()
+            val snapshot = childrenCache.toMap()
+            val rows = withContext(Dispatchers.Default) {
+                buildVisibleRows(roots, newExpanded, snapshot)
+            }
             ui = ui.copy(
                 searchQuery = "",
                 searchResults = emptyList(),
                 drawerTab = 0,
-                childrenCache = newCache,
                 expandedIds = newExpanded,
-                visibleRows = buildVisibleRows(roots, newExpanded, newCache),
+                visibleRows = rows,
                 highlightNodeId = chain.last(),
                 pendingScrollToNodeId = chain.last(),
                 pendingDrawerOpen = true
@@ -290,6 +344,103 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
 
     fun consumeDrawerOpen() { ui = ui.copy(pendingDrawerOpen = false) }
     fun consumeScrollTarget() { ui = ui.copy(pendingScrollToNodeId = null) }
+
+    // --- FaultTrace ---
+
+    fun openFaultTrace() {
+        if (!ui.setup.hasFtDb) {
+            ui = ui.copy(showSetupOverlay = true)
+            return
+        }
+        ui = ui.copy(showFaultTrace = true, ftError = null)
+    }
+
+    fun closeFaultTrace() {
+        ui = ui.copy(showFaultTrace = false, ftError = null)
+    }
+
+    fun onFtSearchChanged(query: String) {
+        ui = ui.copy(ftQuery = query, ftError = null)
+        ftSearchJob?.cancel()
+        if (query.trim().length < 2) {
+            ui = ui.copy(ftResults = emptyList(), ftIsSearching = false)
+            return
+        }
+        val lang = ui.language
+        ftSearchJob = viewModelScope.launch {
+            delay(200)
+            runFtSearch(query, lang)
+        }
+    }
+
+    private fun runFtSearch(query: String, lang: String) {
+        val ftDb = storage.ftDatabase ?: return
+        val yr = ui.selectedYear.toIntOrNull()
+        ui = ui.copy(ftIsSearching = true)
+        viewModelScope.launch {
+            val hits = withContext(Dispatchers.IO) {
+                ftDb.searchDtc(yr, query, lang, limit = 100)
+            }
+            if (ui.ftQuery == query) {
+                ui = ui.copy(ftResults = hits, ftIsSearching = false)
+            }
+        }
+    }
+
+    fun startFtEntry(entryId: String) {
+        val ftDb = storage.ftDatabase ?: return
+        val lang = ui.language
+        viewModelScope.launch {
+            val node = withContext(Dispatchers.IO) {
+                val target = ftDb.getEntryTarget(entryId) ?: return@withContext null
+                ftDb.getNode(target.first, target.second, lang)
+            }
+            if (node == null) {
+                ui = ui.copy(ftError = "Procedura niedostępna w danych WIS.")
+            } else {
+                ui = ui.copy(ftCurrentNode = node, ftBackStack = emptyList(), ftError = null)
+            }
+        }
+    }
+
+    fun openFtStep(stepZip: String, nodeId: String) {
+        val ftDb = storage.ftDatabase ?: return
+        val lang = ui.language
+        val prev = ui.ftCurrentNode
+        viewModelScope.launch {
+            val node = withContext(Dispatchers.IO) {
+                ftDb.getNode(stepZip, nodeId, lang)
+            }
+            if (node == null) {
+                ui = ui.copy(ftError = "Krok niedostępny w danych WIS.")
+            } else {
+                val stack = if (prev != null) {
+                    ui.ftBackStack + (prev.stepZip to prev.nodeId)
+                } else {
+                    ui.ftBackStack
+                }
+                ui = ui.copy(ftCurrentNode = node, ftBackStack = stack, ftError = null)
+            }
+        }
+    }
+
+    fun ftGoBack() {
+        val stack = ui.ftBackStack
+        if (stack.isEmpty()) {
+            ui = ui.copy(ftCurrentNode = null, ftError = null)
+            return
+        }
+        val (prevStep, prevNode) = stack.last()
+        val nextStack = stack.dropLast(1)
+        val ftDb = storage.ftDatabase ?: return
+        val lang = ui.language
+        viewModelScope.launch {
+            val node = withContext(Dispatchers.IO) {
+                ftDb.getNode(prevStep, prevNode, lang)
+            }
+            ui = ui.copy(ftCurrentNode = node, ftBackStack = nextStack, ftError = null)
+        }
+    }
 
     fun isCurrentBookmarked(): Boolean {
         val df = ui.currentDocFile ?: return false

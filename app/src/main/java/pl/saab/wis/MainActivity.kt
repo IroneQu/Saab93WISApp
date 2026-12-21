@@ -64,6 +64,7 @@ private fun WisApp(vm: WisViewModel) {
             ui = ui,
             onPickDb = { vm.importFile(it, WisStorage.DB_NAME) },
             onPickZip = { vm.importFile(it, WisStorage.ZIP_NAME) },
+            onPickFtDb = { vm.importFile(it, WisStorage.FT_DB_NAME) },
             onDismiss = if (ui.setup.isReady) ({ vm.closeReimport() }) else null,
             onClearError = { vm.clearError() }
         )
@@ -78,6 +79,7 @@ private fun SetupScreen(
     ui: WisUiState,
     onPickDb: (android.net.Uri) -> Unit,
     onPickZip: (android.net.Uri) -> Unit,
+    onPickFtDb: (android.net.Uri) -> Unit,
     onDismiss: (() -> Unit)?,
     onClearError: () -> Unit
 ) {
@@ -86,6 +88,9 @@ private fun SetupScreen(
     }
     val zipLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onPickZip(uri)
+    }
+    val ftLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onPickFtDb(uri)
     }
 
     Scaffold(
@@ -111,7 +116,7 @@ private fun SetupScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Text(
-                "Wgraj dwa pliki z folderu android_pack (np. skopiowane do Pobrane). " +
+                "Wgraj pliki z folderu android_pack (np. skopiowane do Pobrane). " +
                     "Aplikacja skopiuje je raz do pamięci wewnętrznej — po imporcie kopie z Pobranych możesz usunąć.",
                 style = MaterialTheme.typography.bodyMedium
             )
@@ -132,6 +137,15 @@ private fun SetupScreen(
                 buttonLabel = if (ui.setup.hasZip) "Podmień wis_assets.zip" else "Wybierz wis_assets.zip",
                 enabled = !ui.isImporting,
                 onClick = { zipLauncher.launch(arrayOf("*/*")) }
+            )
+
+            SetupCard(
+                title = "3. FaultTrace — diagnostyka DTC (wis_ft.db, opcjonalnie)",
+                statusText = if (ui.setup.hasFtDb) "OK (${ui.setup.ftDbSizeMb} MB)" else "Nie wgrano (opcjonalne)",
+                isDone = ui.setup.hasFtDb,
+                buttonLabel = if (ui.setup.hasFtDb) "Podmień wis_ft.db" else "Wybierz wis_ft.db",
+                enabled = !ui.isImporting,
+                onClick = { ftLauncher.launch(arrayOf("*/*")) }
             )
 
             if (ui.isImporting) {
@@ -215,6 +229,7 @@ private fun WisMainScreen(vm: WisViewModel) {
     val assetLoader = remember {
         WebViewAssetLoader.Builder()
             .addPathHandler("/wis/", WisZipPathHandler { vm.zipFile() })
+            .addPathHandler("/ft/", FaultTraceAssetHandler { vm.ftDatabase() })
             .build()
     }
 
@@ -243,17 +258,22 @@ private fun WisMainScreen(vm: WisViewModel) {
         }
     }
 
-    BackHandler(enabled = drawerState.isOpen || canGoBack) {
-        if (drawerState.isOpen) {
-            scope.launch { drawerState.close() }
-        } else {
-            webViewRef?.goBack()
+    // Aktualizacja klasy lang-en / lang-pl w WebView po kliknięciu przycisku EN/PL
+    LaunchedEffect(webViewRef, ui.language) {
+        applyLangToWebView(webViewRef, ui.language)
+    }
+
+    BackHandler(enabled = drawerState.isOpen || ui.showFaultTrace || canGoBack) {
+        when {
+            drawerState.isOpen -> scope.launch { drawerState.close() }
+            ui.showFaultTrace && ui.ftCurrentNode != null -> vm.ftGoBack()
+            ui.showFaultTrace -> vm.closeFaultTrace()
+            else -> webViewRef?.goBack()
         }
     }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        // Gesty tylko przy otwartej szufladzie — nie przeszkadzają w przesuwaniu schematów SVG
         gesturesEnabled = drawerState.isOpen,
         drawerContent = {
             ModalDrawerSheet(
@@ -262,7 +282,6 @@ private fun WisMainScreen(vm: WisViewModel) {
                     .fillMaxWidth(0.92f)
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // Wybór rocznika + Zwiń
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -297,7 +316,6 @@ private fun WisMainScreen(vm: WisViewModel) {
                         }
                     }
 
-                    // Zakładki Drzewo / Ulubione + przełącznik FTS4
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -356,7 +374,6 @@ private fun WisMainScreen(vm: WisViewModel) {
 
                     HorizontalDivider(modifier = Modifier.padding(top = 6.dp))
 
-                    // Zawartość listy
                     when {
                         ui.drawerTab == 1 -> {
                             if (ui.bookmarks.isEmpty()) {
@@ -443,7 +460,11 @@ private fun WisMainScreen(vm: WisViewModel) {
 
                         else -> {
                             LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                                items(ui.visibleRows, key = { it.node.id }) { row ->
+                                items(
+                                    items = ui.visibleRows,
+                                    key = { it.node.id },
+                                    contentType = { it.node.kind }
+                                ) { row ->
                                     val n = row.node
                                     val isHighlight = ui.highlightNodeId == n.id
                                     val isActiveDoc = n.kind == "doc" && n.docFile != null &&
@@ -520,7 +541,10 @@ private fun WisMainScreen(vm: WisViewModel) {
                     },
                     title = {
                         Text(
-                            text = ui.currentDocTitle ?: "Saab 9-3 WIS · MY ${ui.selectedYear}",
+                            text = when {
+                                ui.showFaultTrace -> "FaultTrace · MY ${ui.selectedYear}"
+                                else -> ui.currentDocTitle ?: "Saab 9-3 WIS · MY ${ui.selectedYear}"
+                            },
                             color = Color.White,
                             fontSize = 15.sp,
                             maxLines = 1,
@@ -528,12 +552,32 @@ private fun WisMainScreen(vm: WisViewModel) {
                         )
                     },
                     actions = {
-                        if (canGoBack) {
+                        if (!ui.showFaultTrace && canGoBack) {
                             TextButton(onClick = { webViewRef?.goBack() }) {
                                 Text("‹", color = Color.White, fontSize = 24.sp)
                             }
                         }
-                        if (ui.currentDocFile != null) {
+                        TextButton(onClick = { vm.toggleLanguage() }) {
+                            Text(
+                                ui.language.uppercase(),
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                if (ui.showFaultTrace) vm.closeFaultTrace() else vm.openFaultTrace()
+                            }
+                        ) {
+                            Text(
+                                if (ui.showFaultTrace) "WIS" else "FT",
+                                color = if (ui.setup.hasFtDb || ui.showFaultTrace) Color(0xFFFDE047) else Color(0xFF94A3B8),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                        }
+                        if (!ui.showFaultTrace && ui.currentDocFile != null) {
                             TextButton(onClick = { vm.toggleBookmark() }) {
                                 Text(
                                     if (vm.isCurrentBookmarked()) "★" else "☆",
@@ -556,6 +600,7 @@ private fun WisMainScreen(vm: WisViewModel) {
             ) {
                 WisWebView(
                     assetLoader = assetLoader,
+                    currentLanguage = ui.language,
                     onWebViewReady = { webViewRef = it },
                     onCanGoBackChanged = { canGoBack = it },
                     onPageTitleChanged = { url, title -> vm.updateTitleFromWebView(url, title) },
@@ -576,7 +621,7 @@ private fun WisMainScreen(vm: WisViewModel) {
                     }
                 )
 
-                if (ui.docLoadToken == null) {
+                if (ui.docLoadToken == null && !ui.showFaultTrace) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -600,7 +645,34 @@ private fun WisMainScreen(vm: WisViewModel) {
                         Button(onClick = { scope.launch { drawerState.open() } }) {
                             Text("Otwórz spis treści / szukaj")
                         }
+                        if (ui.setup.hasFtDb) {
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(onClick = { vm.openFaultTrace() }) {
+                                Text("Uruchom FaultTrace (DTC)")
+                            }
+                        }
                     }
+                }
+
+                if (ui.showFaultTrace) {
+                    FaultTraceScreen(
+                        ui = ui,
+                        assetLoader = assetLoader,
+                        onQueryChanged = { vm.onFtSearchChanged(it) },
+                        onSelectEntry = { vm.startFtEntry(it) },
+                        onEdgeClick = { edge ->
+                            when (edge.resolveStatus) {
+                                "ok" -> vm.openFtStep(edge.toStep, edge.toNode)
+                                "terminal" -> {
+                                    Toast.makeText(context, "Koniec procedury FaultTrace", Toast.LENGTH_SHORT).show()
+                                    vm.ftGoBack()
+                                }
+                                else -> Toast.makeText(context, "Krok niedostępny w danych WIS", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onBack = { vm.ftGoBack() },
+                        onClose = { vm.closeFaultTrace() }
+                    )
                 }
             }
         }
@@ -609,8 +681,230 @@ private fun WisMainScreen(vm: WisViewModel) {
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
+private fun FaultTraceScreen(
+    ui: WisUiState,
+    assetLoader: WebViewAssetLoader,
+    onQueryChanged: (String) -> Unit,
+    onSelectEntry: (String) -> Unit,
+    onEdgeClick: (FtEdge) -> Unit,
+    onBack: () -> Unit,
+    onClose: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.White)
+    ) {
+        val node = ui.ftCurrentNode
+        if (node == null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = ui.ftQuery,
+                    onValueChange = onQueryChanged,
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    placeholder = { Text("Kod DTC lub moduł: P0300, B1927, ACC...") }
+                )
+                TextButton(onClick = onClose) { Text("Zamknij") }
+            }
+
+            if (ui.ftError != null) {
+                Text(
+                    ui.ftError,
+                    color = Color(0xFF991B1B),
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                )
+            }
+
+            if (ui.ftIsSearching) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+
+            if (ui.ftQuery.trim().length < 2) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    Text(
+                        "Wpisz kod błędu DTC (np. P0300, B1927) lub nazwę modułu dla MY ${ui.selectedYear}.",
+                        color = Color(0xFF64748B)
+                    )
+                }
+            } else {
+                Text(
+                    "Znaleziono: ${ui.ftResults.size}",
+                    fontSize = 12.sp,
+                    color = Color(0xFF64748B),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                )
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    items(ui.ftResults) { hit ->
+                        val isOk = hit.resolveStatus == "ok"
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = isOk) { onSelectEntry(hit.entryId) }
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                "${hit.dtcRaw} · ${hit.ecmName} (MY ${hit.modelYear})" +
+                                    if (!isOk) " [brak procedury]" else "",
+                                color = if (isOk) Color(0xFF1D4ED8) else Color(0xFF94A3B8),
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp
+                            )
+                            if (hit.symptom.isNotBlank()) {
+                                Text(
+                                    hit.symptom,
+                                    color = Color(0xFF475569),
+                                    fontSize = 12.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = Color(0xFFEDF2F7))
+                    }
+                }
+            }
+        } else {
+            // Widok aktywnego kroku FaultTrace
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFFF1F5F9))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onBack) { Text("‹ Wstecz") }
+                Text(
+                    node.title.ifBlank { "Krok ${node.nodeId}" },
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = onClose) { Text("Zamknij") }
+            }
+
+            val htmlContent = remember(node.stepZip, node.nodeId, node.bodyText, node.question, node.assets) {
+                buildFtHtml(node)
+            }
+
+            AndroidView(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        setBackgroundColor(AndroidColor.WHITE)
+                        settings.javaScriptEnabled = false
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        settings.builtInZoomControls = true
+                        settings.displayZoomControls = false
+                        settings.supportZoom()
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(
+                                view: WebView,
+                                request: WebResourceRequest
+                            ): WebResourceResponse? {
+                                return assetLoader.shouldInterceptRequest(request.url)
+                            }
+                        }
+                    }
+                },
+                update = { wv ->
+                    wv.loadDataWithBaseURL(
+                        "https://appassets.androidplatform.net/ft/",
+                        htmlContent,
+                        "text/html",
+                        "utf-8",
+                        null
+                    )
+                }
+            )
+
+            if (node.edges.isNotEmpty()) {
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    node.edges.forEach { edge ->
+                        Button(
+                            onClick = { onEdgeClick(edge) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(edge.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun buildFtHtml(node: FtNodeDetail): String {
+    val bodyEsc = node.bodyText
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\n", "<br>")
+    val qEsc = node.question
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\n", "<br>")
+    val imgs = node.assets.joinToString("\n") { key ->
+        """<div style="margin:12px 0;text-align:center;"><img src="https://appassets.androidplatform.net/ft/$key" style="max-width:100%;height:auto;border:1px solid #e2e8f0;border-radius:6px;"/></div>"""
+    }
+    return """
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1">
+          <style>
+            body { font-family: sans-serif; font-size: 15px; line-height: 1.45; color: #1e293b; padding: 12px; margin: 0; }
+            .q { margin-top: 16px; padding: 10px 12px; background: #eff6ff; border-left: 4px solid #1e3a5f; font-weight: 600; }
+          </style>
+        </head>
+        <body>
+          <div>$bodyEsc</div>
+          $imgs
+          ${if (qEsc.isNotBlank()) "<div class=\"q\">$qEsc</div>" else ""}
+        </body>
+        </html>
+    """.trimIndent()
+}
+
+private fun applyLangToWebView(webView: WebView?, lang: String) {
+    val cls = if (lang == "pl") "lang-pl" else "lang-en"
+    webView?.evaluateJavascript(
+        "document.documentElement.classList.remove('lang-en','lang-pl');" +
+            "document.documentElement.classList.add('$cls');",
+        null
+    )
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
 private fun WisWebView(
     assetLoader: WebViewAssetLoader,
+    currentLanguage: String,
     onWebViewReady: (WebView) -> Unit,
     onCanGoBackChanged: (Boolean) -> Unit,
     onPageTitleChanged: (String?, String?) -> Unit,
@@ -619,6 +913,7 @@ private fun WisWebView(
     onExternalBlocked: () -> Unit
 ) {
     var holder by remember { mutableStateOf<WebView?>(null) }
+    val langRef = rememberUpdatedState(currentLanguage)
 
     DisposableEffect(Unit) {
         onDispose {
@@ -686,6 +981,7 @@ private fun WisWebView(
                     }
 
                     override fun onPageFinished(view: WebView, url: String?) {
+                        applyLangToWebView(view, langRef.value)
                         onCanGoBackChanged(view.canGoBack())
                         onPageTitleChanged(url, view.title)
                     }
