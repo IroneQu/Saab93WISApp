@@ -1,0 +1,13 @@
+.gradle/
+build/
+**/build/
+local.properties
+.idea/
+*.iml
+*.keystore
+*.jks
+.DS_Store
+Thumbs.db
+android_pack/
+*.db
+*.zip
