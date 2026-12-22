@@ -1578,7 +1578,7 @@ private fun escapeHtml(raw: String): String = raw
     .replace("&", "&amp;")
     .replace("<", "&lt;")
     .replace(">", "&gt;")
-    .replace(""", "&quot;")
+    .replace("\"", "&quot;")
     .replace("\n", "<br>")
 
 private fun buildFtHtml(node: FtNodeDetail, imageScalePercent: Int): String {
@@ -1641,10 +1641,10 @@ private fun applyDisplaySettingsToWebView(
     }
     val css = "img{max-width:${imgPct}% !important;height:auto !important;${maxVhCss}}"
     val viewportJs = if (fitToScreen) {
-        "var vm=document.querySelector('meta[name="viewport"]');" +
+        "var vm=document.querySelector('meta[name=\"viewport\"]');" +
             "if(!vm){vm=document.createElement('meta');vm.name='viewport';vm.setAttribute('data-wis-injected','1');(document.head||document.documentElement).appendChild(vm);vm.content='width=device-width,initial-scale=1.0';}"
     } else {
-        "var vm=document.querySelector('meta[data-wis-injected="1"]');if(vm){vm.remove();}"
+        "var vm=document.querySelector('meta[data-wis-injected=\"1\"]');if(vm){vm.remove();}"
     }
     val js = "(function(){$viewportJs" +
         "var id='wis-display-tuning';var s=document.getElementById(id);" +
