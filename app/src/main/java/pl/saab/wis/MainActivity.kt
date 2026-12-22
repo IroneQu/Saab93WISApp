@@ -395,13 +395,13 @@ private fun WisMainScreen(vm: WisViewModel) {
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clickable {
-                                                    vm.openDoc(b.docFile, b.title, b.year)
+                                                    vm.openDoc(b.docFile, b.title, b.year, b.titlePl)
                                                     scope.launch { drawerState.close() }
                                                 }
                                                 .padding(horizontal = 14.dp, vertical = 10.dp)
                                         ) {
                                             Text(
-                                                b.title,
+                                                b.displayTitle(ui.language),
                                                 color = Color(0xFF1D4ED8),
                                                 fontSize = 14.sp,
                                                 maxLines = 2,
@@ -433,20 +433,20 @@ private fun WisMainScreen(vm: WisViewModel) {
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clickable {
-                                                vm.openDoc(hit.docFile, hit.title)
+                                                vm.openDoc(hit.docFile, hit.title, titlePl = hit.titlePl)
                                                 scope.launch { drawerState.close() }
                                             }
                                             .padding(horizontal = 14.dp, vertical = 8.dp)
                                     ) {
                                         Text(
-                                            hit.title,
+                                            hit.displayTitle(ui.language),
                                             color = Color(0xFF1D4ED8),
                                             fontSize = 14.sp,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            hit.crumb,
+                                            hit.displayCrumb(ui.language),
                                             color = Color(0xFF64748B),
                                             fontSize = 11.sp,
                                             maxLines = 2,
@@ -482,13 +482,13 @@ private fun WisMainScreen(vm: WisViewModel) {
                                                 .fillMaxWidth()
                                                 .background(bg)
                                                 .clickable(enabled = hasFile) {
-                                                    vm.openDoc(n.docFile!!, n.title)
+                                                    vm.openDoc(n.docFile!!, n.title, titlePl = n.titlePl)
                                                     scope.launch { drawerState.close() }
                                                 }
                                                 .padding(start = padStart, end = 12.dp, top = 7.dp, bottom = 7.dp)
                                         ) {
                                             Text(
-                                                text = n.title + if (!hasFile) " [brak pliku]" else "",
+                                                text = n.displayTitle(ui.language) + if (!hasFile) " [brak pliku]" else "",
                                                 fontSize = 13.sp,
                                                 color = if (hasFile) Color(0xFF1D4ED8) else Color(0xFF94A3B8),
                                                 fontWeight = if (isActiveDoc) FontWeight.SemiBold else FontWeight.Normal,
@@ -507,7 +507,7 @@ private fun WisMainScreen(vm: WisViewModel) {
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(
-                                                text = "$arrow${n.title}",
+                                                text = "$arrow${n.displayTitle(ui.language)}",
                                                 fontSize = if (n.kind == "section") 14.sp else 13.sp,
                                                 fontWeight = if (n.kind == "section") FontWeight.Bold else FontWeight.Medium,
                                                 color = if (n.kind == "section") SaabBlue else Color(0xFF334155),
@@ -543,7 +543,7 @@ private fun WisMainScreen(vm: WisViewModel) {
                         Text(
                             text = when {
                                 ui.showFaultTrace -> "FaultTrace · MY ${ui.selectedYear}"
-                                else -> ui.currentDocTitle ?: "Saab 9-3 WIS · MY ${ui.selectedYear}"
+                                else -> ui.displayCurrentDocTitle() ?: "Saab 9-3 WIS · MY ${ui.selectedYear}"
                             },
                             color = Color.White,
                             fontSize = 15.sp,

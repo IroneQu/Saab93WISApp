@@ -84,6 +84,9 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
                 visibleRows = rows,
                 highlightNodeId = null
             )
+            if (ui.searchQuery.trim().length >= 2 && activeYear.isNotEmpty()) {
+                runSearch(ui.searchQuery, activeYear, ui.searchFullText)
+            }
         }
     }
 
@@ -95,7 +98,12 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
             else -> "Kopiowanie wis_ft.db..."
         }
         if (targetName == WisStorage.ZIP_NAME) {
-            ui = ui.copy(docLoadToken = null, currentDocFile = null, currentDocTitle = null)
+            ui = ui.copy(
+                docLoadToken = null,
+                currentDocFile = null,
+                currentDocTitle = null,
+                currentDocTitlePl = null
+            )
         }
         ui = ui.copy(isImporting = true, importLabel = label, importProgress = 0f, importError = null)
 
@@ -135,21 +143,27 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleLanguage() {
         val next = if (ui.language == "pl") "en" else "pl"
         prefs.edit().putString(KEY_LANG, next).apply()
+        // Drzewko, wyniki wyszukiwania, ulubione i tytul w TopBar przelaczaja sie od razu w pamieci.
         ui = ui.copy(language = next)
 
         val curFt = ui.ftCurrentNode
-        if (curFt != null) {
-            val ftDb = storage.ftDatabase ?: return
+        val ftDb = storage.ftDatabase
+        if (curFt != null && ftDb != null) {
             viewModelScope.launch {
                 val reloaded = withContext(Dispatchers.IO) {
                     ftDb.getNode(curFt.stepZip, curFt.nodeId, next)
                 }
-                if (reloaded != null && ui.language == next) {
+                if (reloaded != null && ui.language == next && ui.ftCurrentNode?.nodeId == curFt.nodeId) {
                     ui = ui.copy(ftCurrentNode = reloaded)
                 }
             }
-        } else if (ui.showFaultTrace && ui.ftQuery.trim().isNotEmpty()) {
-            runFtSearch(ui.ftQuery, next)
+        }
+        if (ui.showFaultTrace && ui.ftQuery.trim().length >= 2 && ftDb != null) {
+            ftSearchJob?.cancel()
+            val q = ui.ftQuery
+            ftSearchJob = viewModelScope.launch {
+                runFtSearch(q, next)
+            }
         }
     }
 
@@ -276,7 +290,12 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openDoc(docFile: String, title: String, yearOverride: String? = null) {
+    fun openDoc(
+        docFile: String,
+        title: String,
+        yearOverride: String? = null,
+        titlePl: String = ""
+    ) {
         val yr = yearOverride ?: ui.selectedYear
         if (yearOverride != null && yearOverride != ui.selectedYear && yearOverride in ui.years) {
             selectYear(yearOverride)
@@ -286,12 +305,27 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
         val frag = if (parts.size > 1) "#${parts[1]}" else ""
         val url = "$ASSET_HOST_PREFIX$base?y=$yr$frag"
         loadSeq += 1
+        val seq = loadSeq
         ui = ui.copy(
             showFaultTrace = false,
             currentDocFile = base,
             currentDocTitle = title,
-            docLoadToken = url to loadSeq
+            currentDocTitlePl = titlePl.ifBlank { null },
+            docLoadToken = url to seq
         )
+        if (titlePl.isBlank()) {
+            val db = storage.database ?: return
+            viewModelScope.launch {
+                val pair = withContext(Dispatchers.IO) { db.getDocTitles(yr, base) }
+                if (pair != null && ui.currentDocFile == base) {
+                    val (en, pl) = pair
+                    ui = ui.copy(
+                        currentDocTitle = en.ifBlank { ui.currentDocTitle },
+                        currentDocTitlePl = pl.ifBlank { ui.currentDocTitlePl }
+                    )
+                }
+            }
+        }
     }
 
     fun updateTitleFromWebView(url: String?, webTitle: String?) {
@@ -299,10 +333,29 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
             val file = url.substringAfter("/wis/docs/").substringBefore("?").substringBefore("#").lowercase()
             val cleanTitle = webTitle?.takeIf { it.isNotBlank() && !it.startsWith("http") }
             if (file.endsWith(".html") || file.endsWith(".htm")) {
+                if (file == ui.currentDocFile) {
+                    if (ui.currentDocTitle.isNullOrBlank()) {
+                        ui = ui.copy(currentDocTitle = cleanTitle ?: file)
+                    }
+                    return
+                }
+                val yr = ui.selectedYear
                 ui = ui.copy(
                     currentDocFile = file,
-                    currentDocTitle = cleanTitle ?: ui.currentDocTitle ?: file
+                    currentDocTitle = cleanTitle ?: file,
+                    currentDocTitlePl = null
                 )
+                val db = storage.database ?: return
+                viewModelScope.launch {
+                    val pair = withContext(Dispatchers.IO) { db.getDocTitles(yr, file) }
+                    if (pair != null && ui.currentDocFile == file) {
+                        val (en, pl) = pair
+                        ui = ui.copy(
+                            currentDocTitle = en.ifBlank { ui.currentDocTitle },
+                            currentDocTitlePl = pl.ifBlank { null }
+                        )
+                    }
+                }
             }
         }
     }
@@ -373,17 +426,15 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun runFtSearch(query: String, lang: String) {
+    private suspend fun runFtSearch(query: String, lang: String) {
         val ftDb = storage.ftDatabase ?: return
         val yr = ui.selectedYear.toIntOrNull()
         ui = ui.copy(ftIsSearching = true)
-        viewModelScope.launch {
-            val hits = withContext(Dispatchers.IO) {
-                ftDb.searchDtc(yr, query, lang, limit = 100)
-            }
-            if (ui.ftQuery == query) {
-                ui = ui.copy(ftResults = hits, ftIsSearching = false)
-            }
+        val hits = withContext(Dispatchers.IO) {
+            ftDb.searchDtc(yr, query, lang, limit = 100)
+        }
+        if (ui.ftQuery == query && ui.language == lang) {
+            ui = ui.copy(ftResults = hits, ftIsSearching = false)
         }
     }
 
@@ -451,9 +502,10 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
         val df = ui.currentDocFile ?: return
         val yr = ui.selectedYear
         val title = ui.currentDocTitle ?: df
+        val titlePl = ui.currentDocTitlePl ?: ""
         val existing = ui.bookmarks.indexOfFirst { it.docFile == df && it.year == yr }
         val next = ui.bookmarks.toMutableList()
-        if (existing >= 0) next.removeAt(existing) else next.add(0, BookmarkEntry(yr, df, title))
+        if (existing >= 0) next.removeAt(existing) else next.add(0, BookmarkEntry(yr, df, title, titlePl))
         saveBookmarks(next)
         ui = ui.copy(bookmarks = next)
     }
@@ -484,7 +536,14 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
             buildList {
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
-                    add(BookmarkEntry(o.getString("y"), o.getString("d"), o.getString("t")))
+                    add(
+                        BookmarkEntry(
+                            year = o.getString("y"),
+                            docFile = o.getString("d"),
+                            title = o.getString("t"),
+                            titlePl = o.optString("t_pl", "")
+                        )
+                    )
                 }
             }
         } catch (_: Exception) {
@@ -500,6 +559,7 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
                     .put("y", b.year)
                     .put("d", b.docFile)
                     .put("t", b.title)
+                    .put("t_pl", b.titlePl)
             )
         }
         prefs.edit().putString(KEY_BOOKMARKS, arr.toString()).apply()

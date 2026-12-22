@@ -6,9 +6,13 @@ data class TreeNode(
     val kind: String, // "section" | "group" | "doc"
     val code: String?,
     val title: String,
+    val titlePl: String = "",
     val docFile: String?,
     val docCount: Int
-)
+) {
+    fun displayTitle(lang: String): String =
+        if (lang == "pl" && titlePl.isNotBlank()) titlePl else title
+}
 
 data class VisibleTreeRow(
     val node: TreeNode,
@@ -19,14 +23,26 @@ data class VisibleTreeRow(
 data class SearchHit(
     val docFile: String,
     val title: String,
-    val crumb: String
-)
+    val crumb: String,
+    val titlePl: String = "",
+    val crumbPl: String = ""
+) {
+    fun displayTitle(lang: String): String =
+        if (lang == "pl" && titlePl.isNotBlank()) titlePl else title
+
+    fun displayCrumb(lang: String): String =
+        if (lang == "pl" && crumbPl.isNotBlank()) crumbPl else crumb
+}
 
 data class BookmarkEntry(
     val year: String,
     val docFile: String,
-    val title: String
-)
+    val title: String,
+    val titlePl: String = ""
+) {
+    fun displayTitle(lang: String): String =
+        if (lang == "pl" && titlePl.isNotBlank()) titlePl else title
+}
 
 data class FtDtcHit(
     val modelYear: Int,
@@ -89,6 +105,7 @@ data class WisUiState(
     val bookmarks: List<BookmarkEntry> = emptyList(),
     val currentDocFile: String? = null,
     val currentDocTitle: String? = null,
+    val currentDocTitlePl: String? = null,
     val docLoadToken: Pair<String, Int>? = null,
     val pendingDrawerOpen: Boolean = false,
     val pendingScrollToNodeId: Long? = null,
@@ -100,4 +117,9 @@ data class WisUiState(
     val ftCurrentNode: FtNodeDetail? = null,
     val ftBackStack: List<Pair<String, String>> = emptyList(),
     val ftError: String? = null
-)
+) {
+    fun displayCurrentDocTitle(): String? = when {
+        language == "pl" && !currentDocTitlePl.isNullOrBlank() -> currentDocTitlePl
+        else -> currentDocTitle
+    }
+}
