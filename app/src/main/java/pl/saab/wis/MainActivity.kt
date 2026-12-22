@@ -13,9 +13,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,7 +34,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -51,13 +57,16 @@ private val SaabBlue = Color(0xFF1E3A5F)
 private val SaabGreen = Color(0xFF15803D)
 private val SaabHighlight = Color(0xFFFDE68A)
 private val SaabActiveBg = Color(0xFFDBEAFE)
+private val CompactBarHeight = 42.dp
 
 class MainActivity : ComponentActivity() {
     private val vm: WisViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        )
         setContent {
             val baseDensity = LocalDensity.current
             val scaledDensity = remember(baseDensity, vm.ui.uiTextScalePercent) {
@@ -176,6 +185,7 @@ private fun SettingsAndSetupScreen(
     Scaffold(
         topBar = {
             TopAppBar(
+                expandedHeight = 46.dp,
                 title = {
                     Text(
                         when {
@@ -185,6 +195,7 @@ private fun SettingsAndSetupScreen(
                             else -> "App Settings"
                         },
                         color = Color.White,
+                        fontSize = 16.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -679,7 +690,41 @@ private fun WisMainScreen(vm: WisViewModel) {
         applyLangToWebView(webViewRef, ui.language)
     }
 
-    LaunchedEffect(webViewRef, ui.textScalePercent, ui.imageScalePercent, ui.fitToScreen) {
+    val topSafePadding = WindowInsets.safeDrawing
+        .only(WindowInsetsSides.Top)
+        .asPaddingValues()
+        .calculateTopPadding()
+    val bottomSafePadding = WindowInsets.navigationBars
+        .asPaddingValues()
+        .calculateBottomPadding()
+    val barTotalHeight = topSafePadding + CompactBarHeight
+    val barTotalHeightDp = barTotalHeight.value.roundToInt()
+    val useGlassOverlay = ui.fitToScreen && ui.docLoadToken != null && !ui.showFaultTrace
+
+    var isTopBarVisible by remember { mutableStateOf(true) }
+
+    LaunchedEffect(ui.docLoadToken, ui.showFaultTrace) {
+        isTopBarVisible = true
+    }
+
+    val topBarOffsetPx by animateFloatAsState(
+        targetValue = if (isTopBarVisible || ui.docLoadToken == null || ui.showFaultTrace) {
+            0f
+        } else {
+            -with(LocalDensity.current) { barTotalHeight.toPx() }
+        },
+        animationSpec = tween(durationMillis = 180),
+        label = "topBarOffset"
+    )
+
+    LaunchedEffect(
+        webViewRef,
+        ui.textScalePercent,
+        ui.imageScalePercent,
+        ui.fitToScreen,
+        barTotalHeightDp,
+        useGlassOverlay
+    ) {
         val wv = webViewRef ?: return@LaunchedEffect
         val prevFit = lastFitToScreen
         lastFitToScreen = ui.fitToScreen
@@ -687,7 +732,14 @@ private fun WisMainScreen(vm: WisViewModel) {
             wv.settings.loadWithOverviewMode = !ui.fitToScreen
             wv.reload()
         } else {
-            applyDisplaySettingsToWebView(wv, ui.textScalePercent, ui.imageScalePercent, ui.fitToScreen)
+            applyDisplaySettingsToWebView(
+                webView = wv,
+                textScalePercent = ui.textScalePercent,
+                imageScalePercent = ui.imageScalePercent,
+                fitToScreen = ui.fitToScreen,
+                topOverlayHeightDp = if (ui.fitToScreen) barTotalHeightDp else 0,
+                enableBackdropBlur = useGlassOverlay
+            )
         }
     }
 
@@ -1000,110 +1052,18 @@ private fun WisMainScreen(vm: WisViewModel) {
             }
         }
     ) {
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = SaabBlue),
-                    navigationIcon = {
-                        TextButton(onClick = { scope.launch { drawerState.open() } }) {
-                            Text("☰", color = Color.White, fontSize = 20.sp)
-                        }
-                    },
-                    title = {
-                        Text(
-                            text = when {
-                                ui.showFaultTrace -> "FaultTrace · MY ${ui.selectedYear}"
-                                else -> ui.displayCurrentDocTitle() ?: "${ui.activeProfile.displayName} · MY ${ui.selectedYear}"
-                            },
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    actions = {
-                        if (!ui.showFaultTrace && canGoBack) {
-                            TextButton(onClick = { webViewRef?.goBack() }) {
-                                Text("‹", color = Color.White, fontSize = 24.sp)
-                            }
-                        }
-                        TextButton(onClick = { vm.toggleLanguage() }) {
-                            Text(
-                                ui.language.uppercase(Locale.ROOT),
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
-                            )
-                        }
-                        var profileMenuOpen by remember { mutableStateOf(false) }
-                        Box {
-                            TextButton(onClick = { profileMenuOpen = true }) {
-                                Text(
-                                    "${ui.activeProfile.shortLabel} ▾",
-                                    color = Color(0xFFBFDBFE),
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
-                                    maxLines = 1
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = profileMenuOpen,
-                                onDismissRequest = { profileMenuOpen = false }
-                            ) {
-                                SaabProfile.entries.forEach { profile ->
-                                    val ready = ui.profileStatuses[profile]?.isReady == true
-                                    val prefix = when {
-                                        profile == ui.activeProfile -> "● "
-                                        ready -> "✓ "
-                                        else -> "○ "
-                                    }
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                "$prefix${profile.shortLabel}" +
-                                                    if (!ready) (if (isPl) " (brak danych)" else " (no data)") else ""
-                                            )
-                                        },
-                                        onClick = {
-                                            profileMenuOpen = false
-                                            vm.switchProfile(profile)
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                        TextButton(
-                            onClick = {
-                                if (ui.showFaultTrace) vm.closeFaultTrace() else vm.openFaultTrace()
-                            }
-                        ) {
-                            Text(
-                                if (ui.showFaultTrace) "WIS" else "FT",
-                                color = if (ui.setup.hasFtDb || ui.showFaultTrace) Color(0xFFFDE047) else Color(0xFF94A3B8),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
-                            )
-                        }
-                        if (!ui.showFaultTrace && ui.currentDocFile != null) {
-                            TextButton(onClick = { vm.toggleBookmark() }) {
-                                Text(
-                                    if (vm.isCurrentBookmarked()) "★" else "☆",
-                                    color = if (vm.isCurrentBookmarked()) Color(0xFFFDE047) else Color.White,
-                                    fontSize = 20.sp
-                                )
-                            }
-                        }
-                        TextButton(onClick = { vm.openReimport() }) {
-                            Text("⚙", color = Color.White, fontSize = 18.sp)
-                        }
-                    }
-                )
-            }
-        ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.White)
+        ) {
+            val webViewTopPad = if (ui.fitToScreen) 0.dp else barTotalHeight
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(padding)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                    .padding(top = webViewTopPad, bottom = bottomSafePadding)
             ) {
                 key(ui.activeProfile) {
                     WisWebView(
@@ -1112,6 +1072,8 @@ private fun WisMainScreen(vm: WisViewModel) {
                         textScalePercent = ui.textScalePercent,
                         imageScalePercent = ui.imageScalePercent,
                         fitToScreen = ui.fitToScreen,
+                        topOverlayHeightDp = if (ui.fitToScreen) barTotalHeightDp else 0,
+                        enableBackdropBlur = useGlassOverlay,
                         onWebViewReady = { webViewRef = it },
                         onCanGoBackChanged = { canGoBack = it },
                         onPageTitleChanged = { url, title -> vm.updateTitleFromWebView(url, title) },
@@ -1129,45 +1091,57 @@ private fun WisMainScreen(vm: WisViewModel) {
                                 if (isPl) "Link zewnętrzny (aplikacja działa offline)" else "External link (offline mode)",
                                 Toast.LENGTH_SHORT
                             ).show()
+                        },
+                        onScrollDirectionChanged = { showBar ->
+                            isTopBarVisible = showBar
                         }
                     )
                 }
+            }
 
-                if (ui.docLoadToken == null && !ui.showFaultTrace) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.White)
-                            .padding(32.dp),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            ui.activeProfile.displayName,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 20.sp,
-                            color = SaabBlue
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            if (isPl) "Rocznik: MY ${ui.selectedYear} · tryb offline"
-                            else "Model year: ${ui.selectedYear} · offline mode",
-                            color = Color(0xFF64748B)
-                        )
-                        Spacer(Modifier.height(20.dp))
-                        Button(onClick = { scope.launch { drawerState.open() } }) {
-                            Text(if (isPl) "Otwórz spis treści / szukaj" else "Open contents / search")
-                        }
-                        if (ui.setup.hasFtDb) {
-                            Spacer(Modifier.height(10.dp))
-                            OutlinedButton(onClick = { vm.openFaultTrace() }) {
-                                Text(if (isPl) "Uruchom FaultTrace (DTC)" else "Open FaultTrace (DTC)")
-                            }
+            if (ui.docLoadToken == null && !ui.showFaultTrace) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.White)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                        .padding(top = barTotalHeight, bottom = bottomSafePadding)
+                        .padding(horizontal = 32.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        ui.activeProfile.displayName,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp,
+                        color = SaabBlue
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        if (isPl) "Rocznik: MY ${ui.selectedYear} · tryb offline"
+                        else "Model year: ${ui.selectedYear} · offline mode",
+                        color = Color(0xFF64748B)
+                    )
+                    Spacer(Modifier.height(20.dp))
+                    Button(onClick = { scope.launch { drawerState.open() } }) {
+                        Text(if (isPl) "Otwórz spis treści / szukaj" else "Open contents / search")
+                    }
+                    if (ui.setup.hasFtDb) {
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(onClick = { vm.openFaultTrace() }) {
+                            Text(if (isPl) "Uruchom FaultTrace (DTC)" else "Open FaultTrace (DTC)")
                         }
                     }
                 }
+            }
 
-                if (ui.showFaultTrace) {
+            if (ui.showFaultTrace) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                        .padding(top = barTotalHeight, bottom = bottomSafePadding)
+                ) {
                     FaultTraceScreen(
                         ui = ui,
                         assetLoader = assetLoader,
@@ -1201,7 +1175,221 @@ private fun WisMainScreen(vm: WisViewModel) {
                     )
                 }
             }
+
+            CompactWisTopBar(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .graphicsLayer { translationY = topBarOffsetPx },
+                title = when {
+                    ui.showFaultTrace -> "FaultTrace · MY ${ui.selectedYear}"
+                    else -> ui.displayCurrentDocTitle() ?: "${ui.activeProfile.shortLabel} · MY ${ui.selectedYear}"
+                },
+                isPl = isPl,
+                language = ui.language,
+                activeProfile = ui.activeProfile,
+                isProfileReady = { ui.profileStatuses[it]?.isReady == true },
+                showFaultTrace = ui.showFaultTrace,
+                hasFtDb = ui.setup.hasFtDb,
+                canGoBack = !ui.showFaultTrace && canGoBack,
+                showBookmark = !ui.showFaultTrace && ui.currentDocFile != null,
+                isBookmarked = vm.isCurrentBookmarked(),
+                useGlassOverlay = useGlassOverlay,
+                hasOpenDoc = ui.docLoadToken != null && !ui.showFaultTrace,
+                onOpenDrawer = { scope.launch { drawerState.open() } },
+                onBack = { webViewRef?.goBack() },
+                onToggleLanguage = { vm.toggleLanguage() },
+                onSelectProfile = { vm.switchProfile(it) },
+                onToggleFaultTrace = {
+                    if (ui.showFaultTrace) vm.closeFaultTrace() else vm.openFaultTrace()
+                },
+                onToggleBookmark = { vm.toggleBookmark() },
+                onOpenSettings = { vm.openReimport() }
+            )
         }
+    }
+}
+
+@Composable
+private fun CompactWisTopBar(
+    modifier: Modifier = Modifier,
+    title: String,
+    isPl: Boolean,
+    language: String,
+    activeProfile: SaabProfile,
+    isProfileReady: (SaabProfile) -> Boolean,
+    showFaultTrace: Boolean,
+    hasFtDb: Boolean,
+    canGoBack: Boolean,
+    showBookmark: Boolean,
+    isBookmarked: Boolean,
+    useGlassOverlay: Boolean,
+    hasOpenDoc: Boolean,
+    onOpenDrawer: () -> Unit,
+    onBack: () -> Unit,
+    onToggleLanguage: () -> Unit,
+    onSelectProfile: (SaabProfile) -> Unit,
+    onToggleFaultTrace: () -> Unit,
+    onToggleBookmark: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    var profileMenuOpen by remember { mutableStateOf(false) }
+
+    val barBrush = when {
+        useGlassOverlay -> Brush.verticalGradient(
+            listOf(
+                SaabBlue.copy(alpha = 0.80f),
+                SaabBlue.copy(alpha = 0.66f)
+            )
+        )
+        hasOpenDoc -> Brush.verticalGradient(
+            listOf(
+                SaabBlue.copy(alpha = 0.92f),
+                SaabBlue.copy(alpha = 0.84f)
+            )
+        )
+        else -> Brush.verticalGradient(listOf(SaabBlue, SaabBlue))
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(barBrush)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                )
+                .height(CompactBarHeight)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CompactBarAction(
+                label = "☰",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Normal,
+                horizontalPadding = 8.dp,
+                onClick = onOpenDrawer
+            )
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 4.dp)
+            )
+            if (canGoBack) {
+                CompactBarAction(
+                    label = "‹",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Normal,
+                    horizontalPadding = 5.dp,
+                    onClick = onBack
+                )
+            }
+            CompactBarAction(
+                label = language.uppercase(Locale.ROOT),
+                fontSize = 11.sp,
+                horizontalPadding = 5.dp,
+                onClick = onToggleLanguage
+            )
+            Box {
+                CompactBarAction(
+                    label = "${activeProfile.shortLabel} ▾",
+                    color = Color(0xFFBFDBFE),
+                    fontSize = 11.sp,
+                    horizontalPadding = 4.dp,
+                    onClick = { profileMenuOpen = true }
+                )
+                DropdownMenu(
+                    expanded = profileMenuOpen,
+                    onDismissRequest = { profileMenuOpen = false }
+                ) {
+                    SaabProfile.entries.forEach { profile ->
+                        val ready = isProfileReady(profile)
+                        val prefix = when {
+                            profile == activeProfile -> "● "
+                            ready -> "✓ "
+                            else -> "○ "
+                        }
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    "$prefix${profile.shortLabel}" +
+                                        if (!ready) (if (isPl) " (brak danych)" else " (no data)") else ""
+                                )
+                            },
+                            onClick = {
+                                profileMenuOpen = false
+                                onSelectProfile(profile)
+                            }
+                        )
+                    }
+                }
+            }
+            CompactBarAction(
+                label = if (showFaultTrace) "WIS" else "FT",
+                color = if (hasFtDb || showFaultTrace) Color(0xFFFDE047) else Color(0xFF94A3B8),
+                fontSize = 11.sp,
+                horizontalPadding = 5.dp,
+                onClick = onToggleFaultTrace
+            )
+            if (showBookmark) {
+                CompactBarAction(
+                    label = if (isBookmarked) "★" else "☆",
+                    color = if (isBookmarked) Color(0xFFFDE047) else Color.White,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Normal,
+                    horizontalPadding = 5.dp,
+                    onClick = onToggleBookmark
+                )
+            }
+            CompactBarAction(
+                label = "⚙",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Normal,
+                horizontalPadding = 6.dp,
+                onClick = onOpenSettings
+            )
+        }
+        if (useGlassOverlay) {
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = Color.White.copy(alpha = 0.18f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactBarAction(
+    label: String,
+    color: Color = Color.White,
+    fontSize: androidx.compose.ui.unit.TextUnit = 12.sp,
+    fontWeight: FontWeight = FontWeight.Bold,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 6.dp,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .height(34.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = horizontalPadding),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = color,
+            fontWeight = fontWeight,
+            fontSize = fontSize,
+            maxLines = 1
+        )
     }
 }
 
@@ -1714,22 +1902,41 @@ private fun applyDisplaySettingsToWebView(
     webView: WebView?,
     textScalePercent: Int,
     imageScalePercent: Int,
-    fitToScreen: Boolean
+    fitToScreen: Boolean,
+    topOverlayHeightDp: Int = 0,
+    enableBackdropBlur: Boolean = false
 ) {
     val wv = webView ?: return
     wv.settings.textZoom = textScalePercent.coerceIn(70, 220)
     val imgPct = imageScalePercent.coerceIn(25, 100)
-    val css = "img{max-width:${imgPct}% !important;height:auto !important;}"
+    val padTop = topOverlayHeightDp.coerceAtLeast(0)
+    val css = "img{max-width:${imgPct}% !important;height:auto !important;}" +
+        if (padTop > 0) {
+            "html{scroll-padding-top:${padTop + 6}px !important;}" +
+                "body{padding-top:${padTop + 8}px !important;}"
+        } else {
+            ""
+        }
     val viewportJs = if (fitToScreen) {
-        "var vm=document.querySelector('meta[name=\"viewport\"]');" +
+        "var vm=document.querySelector('meta[name="viewport"]');" +
             "if(!vm){vm=document.createElement('meta');vm.name='viewport';vm.setAttribute('data-wis-injected','1');(document.head||document.documentElement).appendChild(vm);vm.content='width=device-width,initial-scale=1.0';}"
     } else {
-        "var vm=document.querySelector('meta[data-wis-injected=\"1\"]');if(vm){vm.remove();}"
+        "var vm=document.querySelector('meta[data-wis-injected="1"]');if(vm){vm.remove();}"
+    }
+    val blurJs = if (enableBackdropBlur && padTop > 0) {
+        "var gb=document.getElementById('wis-glass-bar');" +
+            "if(!gb){gb=document.createElement('div');gb.id='wis-glass-bar';" +
+            "gb.style.cssText='position:fixed;top:0;left:0;right:0;pointer-events:none;z-index:2147483647;" +
+            "-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);background:transparent;';" +
+            "(document.body||document.documentElement).appendChild(gb);}" +
+            "gb.style.height='${padTop}px';"
+    } else {
+        "var gb=document.getElementById('wis-glass-bar');if(gb){gb.remove();}"
     }
     val js = "(function(){$viewportJs" +
         "var id='wis-display-tuning';var s=document.getElementById(id);" +
         "if(!s){s=document.createElement('style');s.id=id;(document.head||document.documentElement).appendChild(s);}" +
-        "s.textContent='$css';})();"
+        "s.textContent='$css';$blurJs})();"
     wv.evaluateJavascript(js, null)
 }
 
@@ -1741,18 +1948,24 @@ private fun WisWebView(
     textScalePercent: Int,
     imageScalePercent: Int,
     fitToScreen: Boolean,
+    topOverlayHeightDp: Int = 0,
+    enableBackdropBlur: Boolean = false,
     onWebViewReady: (WebView) -> Unit,
     onCanGoBackChanged: (Boolean) -> Unit,
     onPageTitleChanged: (String?, String?) -> Unit,
     onCategoryLink: (String) -> Unit,
     onUnsupportedMedia: (String) -> Unit,
-    onExternalBlocked: () -> Unit
+    onExternalBlocked: () -> Unit,
+    onScrollDirectionChanged: (Boolean) -> Unit = {}
 ) {
     var holder by remember { mutableStateOf<WebView?>(null) }
     val langRef = rememberUpdatedState(currentLanguage)
     val textScaleRef = rememberUpdatedState(textScalePercent)
     val imgScaleRef = rememberUpdatedState(imageScalePercent)
     val fitRef = rememberUpdatedState(fitToScreen)
+    val topOverlayRef = rememberUpdatedState(topOverlayHeightDp)
+    val blurRef = rememberUpdatedState(enableBackdropBlur)
+    val scrollDirRef = rememberUpdatedState(onScrollDirectionChanged)
 
     DisposableEffect(Unit) {
         onDispose {
@@ -1778,6 +1991,17 @@ private fun WisWebView(
                 settings.useWideViewPort = true
                 settings.loadWithOverviewMode = !fitRef.value
                 settings.textZoom = textScaleRef.value.coerceIn(70, 220)
+
+                var lastScrollY = 0
+                setOnScrollChangeListener { _, _, scrollY, _, _ ->
+                    val delta = scrollY - lastScrollY
+                    lastScrollY = scrollY
+                    when {
+                        scrollY <= 8 -> scrollDirRef.value(true)
+                        delta < -12 -> scrollDirRef.value(true)
+                        delta > 16 -> scrollDirRef.value(false)
+                    }
+                }
 
                 webViewClient = object : WebViewClient() {
                     override fun shouldInterceptRequest(
@@ -1824,10 +2048,12 @@ private fun WisWebView(
                     override fun onPageFinished(view: WebView, url: String?) {
                         applyLangToWebView(view, langRef.value)
                         applyDisplaySettingsToWebView(
-                            view,
-                            textScaleRef.value,
-                            imgScaleRef.value,
-                            fitRef.value
+                            webView = view,
+                            textScalePercent = textScaleRef.value,
+                            imageScalePercent = imgScaleRef.value,
+                            fitToScreen = fitRef.value,
+                            topOverlayHeightDp = topOverlayRef.value,
+                            enableBackdropBlur = blurRef.value
                         )
                         onCanGoBackChanged(view.canGoBack())
                         onPageTitleChanged(url, view.title)
