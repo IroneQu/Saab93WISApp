@@ -102,6 +102,7 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
             importError = null,
             searchQuery = "",
             searchResults = emptyList(),
+            searchFtResults = emptyList(),
             isSearching = false,
             bookmarks = loadBookmarks(profile),
             currentDocFile = null,
@@ -221,6 +222,7 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
                 ftCurrentNode = null,
                 ftBackStack = emptyList(),
                 ftResults = emptyList(),
+                searchFtResults = emptyList(),
                 ftEcmGroups = emptyList(),
                 ftExpandedEcms = emptySet(),
                 ftDtcByEcm = emptyMap()
@@ -360,6 +362,16 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
             val q = ui.ftQuery
             ftSearchJob = viewModelScope.launch {
                 runFtSearch(q, lang)
+            }
+        }
+
+        if (ui.searchQuery.trim().length >= 2 && ui.selectedYear.isNotEmpty()) {
+            searchJob?.cancel()
+            val q = ui.searchQuery
+            val yrStr = ui.selectedYear
+            val fullText = ui.searchFullText
+            searchJob = viewModelScope.launch {
+                runSearch(q, yrStr, fullText, lang)
             }
         }
 
@@ -540,7 +552,11 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
         ui = ui.copy(searchQuery = query)
         searchJob?.cancel()
         if (query.trim().length < 2) {
-            ui = ui.copy(searchResults = emptyList(), isSearching = false)
+            ui = ui.copy(
+                searchResults = emptyList(),
+                searchFtResults = emptyList(),
+                isSearching = false
+            )
             return
         }
         val yr = ui.selectedYear
@@ -562,15 +578,37 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun runSearch(query: String, year: String, fullText: Boolean) {
+    private suspend fun runSearch(
+        query: String,
+        year: String,
+        fullText: Boolean,
+        lang: String = ui.language
+    ) {
         val db = storage.database ?: return
+        val ftDb = storage.ftDatabase
         val ver = dataVersion
         ui = ui.copy(isSearching = true)
-        val hits = withContext(Dispatchers.IO) {
-            db.search(year, query, fullText, limit = 150)
+        val (hits, ftHits) = withContext(Dispatchers.IO) {
+            val docHits = db.search(year, query, fullText, limit = 150)
+            val yrInt = year.toIntOrNull()
+            val dtcHits = if (ftDb != null && yrInt != null) {
+                ftDb.searchDtc(yrInt, query, lang, limit = 50)
+            } else {
+                emptyList()
+            }
+            docHits to dtcHits
         }
-        if (ver == dataVersion && ui.searchQuery == query && ui.selectedYear == year && ui.searchFullText == fullText) {
-            ui = ui.copy(searchResults = hits, isSearching = false)
+        if (ver == dataVersion &&
+            ui.searchQuery == query &&
+            ui.selectedYear == year &&
+            ui.searchFullText == fullText &&
+            ui.language == lang
+        ) {
+            ui = ui.copy(
+                searchResults = hits,
+                searchFtResults = ftHits,
+                isSearching = false
+            )
         }
     }
 
@@ -676,6 +714,7 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
             ui = ui.copy(
                 searchQuery = "",
                 searchResults = emptyList(),
+                searchFtResults = emptyList(),
                 drawerTab = 0,
                 expandedIds = newExpanded,
                 visibleRows = rows,
@@ -847,24 +886,34 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun startFtEntry(entryId: String) {
+    fun startFtEntry(entryId: String, openScreen: Boolean = false) {
         val ftDb = storage.ftDatabase ?: return
         val ver = dataVersion
         val seq = ++ftNavSeq
         val lang = ui.language
         val isPl = lang == "pl"
+        if (openScreen && ui.ftEcmGroups.isEmpty()) {
+            reloadFtTree()
+        }
         viewModelScope.launch {
             val node = withContext(Dispatchers.IO) {
                 val target = ftDb.getEntryTarget(entryId) ?: return@withContext null
                 ftDb.getNode(target.first, target.second, lang)
             }
             if (ver != dataVersion || seq != ftNavSeq) return@launch
+            val showFt = ui.showFaultTrace || openScreen
             if (node == null) {
                 ui = ui.copy(
+                    showFaultTrace = showFt,
                     ftError = if (isPl) "Procedura niedostępna w danych WIS." else "Procedure unavailable in WIS data."
                 )
             } else {
-                ui = ui.copy(ftCurrentNode = node, ftBackStack = emptyList(), ftError = null)
+                ui = ui.copy(
+                    showFaultTrace = showFt,
+                    ftCurrentNode = node,
+                    ftBackStack = emptyList(),
+                    ftError = null
+                )
             }
         }
     }

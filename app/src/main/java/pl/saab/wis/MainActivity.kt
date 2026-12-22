@@ -936,19 +936,44 @@ private fun WisMainScreen(vm: WisViewModel) {
                         }
 
                         ui.searchQuery.trim().length >= 2 -> {
-                            Text(
-                                if (isPl) {
-                                    "Wyniki: ${ui.searchResults.size}" +
-                                        if (ui.searchResults.size >= 150) " (pierwsze 150)" else ""
-                                } else {
-                                    "Results: ${ui.searchResults.size}" +
-                                        if (ui.searchResults.size >= 150) " (first 150)" else ""
-                                },
-                                fontSize = 12.sp,
-                                color = Color(0xFF64748B),
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                            )
-                            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            val searchListState = rememberLazyListState()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    if (isPl) {
+                                        "Wyniki: ${ui.searchResults.size}" +
+                                            if (ui.searchResults.size >= 150) " (pierwsze 150)" else ""
+                                    } else {
+                                        "Results: ${ui.searchResults.size}" +
+                                            if (ui.searchResults.size >= 150) " (first 150)" else ""
+                                    },
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF64748B)
+                                )
+                                if (ui.searchFtResults.isNotEmpty()) {
+                                    Text(
+                                        text = "DTC: ${ui.searchFtResults.size}" +
+                                            (if (ui.searchFtResults.size >= 50) "+" else "") + " ↓",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = SaabBlue,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .clickable {
+                                                scope.launch {
+                                                    searchListState.animateScrollToItem(ui.searchResults.size)
+                                                }
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            LazyColumn(state = searchListState, modifier = Modifier.fillMaxSize()) {
                                 items(ui.searchResults, key = { it.docFile }) { hit ->
                                     Column(
                                         modifier = Modifier
@@ -975,6 +1000,71 @@ private fun WisMainScreen(vm: WisViewModel) {
                                         )
                                     }
                                     HorizontalDivider(color = Color(0xFFEDF2F7))
+                                }
+                                if (ui.searchFtResults.isNotEmpty()) {
+                                    item(key = "ft_section_header") {
+                                        HorizontalDivider(color = Color(0xFFCBD5E1))
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(Color(0xFFF1F5F9))
+                                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = if (isPl) {
+                                                    "FaultTrace (DTC): ${ui.searchFtResults.size}" +
+                                                        if (ui.searchFtResults.size >= 50) " (pierwsze 50)" else ""
+                                                } else {
+                                                    "FaultTrace (DTC): ${ui.searchFtResults.size}" +
+                                                        if (ui.searchFtResults.size >= 50) " (first 50)" else ""
+                                                },
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = SaabBlue
+                                            )
+                                        }
+                                        HorizontalDivider(color = Color(0xFFE2E8F0))
+                                    }
+                                    itemsIndexed(
+                                        items = ui.searchFtResults,
+                                        key = { idx, hit -> "ft_${hit.modelYear}_${hit.ecmName}_${hit.entryId}_$idx" }
+                                    ) { _, hit ->
+                                        val isOk = hit.resolveStatus == "ok"
+                                        val missingSuffix = if (!isOk) {
+                                            if (isPl) " [brak procedury]" else " [no procedure]"
+                                        } else {
+                                            ""
+                                        }
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable(enabled = isOk) {
+                                                    vm.startFtEntry(hit.entryId, openScreen = true)
+                                                    scope.launch { drawerState.close() }
+                                                }
+                                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                                        ) {
+                                            Text(
+                                                text = "${hit.dtcRaw} · ${hit.ecmName} (MY ${hit.modelYear})$missingSuffix",
+                                                color = if (isOk) Color(0xFF1D4ED8) else Color(0xFF94A3B8),
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 14.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (hit.symptom.isNotBlank()) {
+                                                Text(
+                                                    text = hit.symptom,
+                                                    color = Color(0xFF475569),
+                                                    fontSize = 11.sp,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        HorizontalDivider(color = Color(0xFFEDF2F7))
+                                    }
                                 }
                             }
                         }

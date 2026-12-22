@@ -112,6 +112,7 @@ data class WisUiState(
     val searchQuery: String = "",
     val searchFullText: Boolean = true,
     val searchResults: List<SearchHit> = emptyList(),
+    val searchFtResults: List<FtDtcHit> = emptyList(),
     val isSearching: Boolean = false,
     val drawerTab: Int = 0, // 0 = drzewko, 1 = ulubione
     val bookmarks: List<BookmarkEntry> = emptyList(),
