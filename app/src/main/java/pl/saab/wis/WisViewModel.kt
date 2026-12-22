@@ -24,6 +24,10 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
         private const val KEY_YEAR = "selected_year"
         private const val KEY_BOOKMARKS = "bookmarks"
         private const val KEY_LANG = "lang"
+        private const val KEY_TEXT_SCALE = "text_scale_pct"
+        private const val KEY_IMG_SCALE = "img_scale_pct"
+        private const val KEY_UI_SCALE = "ui_text_scale_pct"
+        private const val KEY_FIT_SCREEN = "fit_to_screen"
         const val ASSET_HOST_PREFIX = "https://appassets.androidplatform.net/wis/docs/"
     }
 
@@ -40,7 +44,19 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
     init {
         val savedBookmarks = loadBookmarks()
         val savedLang = prefs.getString(KEY_LANG, "en") ?: "en"
-        ui = ui.copy(bookmarks = savedBookmarks, language = savedLang)
+        val savedTextScale = prefs.getInt(KEY_TEXT_SCALE, 100).coerceIn(70, 200)
+        val savedImgScale = prefs.getInt(KEY_IMG_SCALE, 70).coerceIn(25, 100)
+        val savedUiScale = prefs.getInt(KEY_UI_SCALE, 100).coerceIn(85, 130)
+        val savedFit = prefs.getBoolean(KEY_FIT_SCREEN, true)
+        ui = ui.copy(
+            isInitializing = true,
+            bookmarks = savedBookmarks,
+            language = savedLang,
+            textScalePercent = savedTextScale,
+            imageScalePercent = savedImgScale,
+            uiTextScalePercent = savedUiScale,
+            fitToScreen = savedFit
+        )
         refreshDataState()
     }
 
@@ -65,37 +81,56 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     emptyList()
                 }
-                Triple(st, years, activeYear to roots)
+                val ftDb = storage.ftDatabase
+                val ftYearInt = if (ui.ftAllYears) null else activeYear.toIntOrNull()
+                val ftGroups = if (ftDb != null && st.hasFtDb) {
+                    ftDb.getEcmGroups(ftYearInt)
+                } else {
+                    emptyList()
+                }
+                LoadedInitial(st, years, activeYear, roots, ftGroups)
             }
-            val (st, years, yearRoots) = loaded
-            val (activeYear, roots) = yearRoots
             childrenCache.clear()
-            if (activeYear.isNotEmpty()) {
-                childrenCache[0L] = roots
+            if (loaded.activeYear.isNotEmpty()) {
+                childrenCache[0L] = loaded.roots
             }
             val rows = withContext(Dispatchers.Default) {
-                buildVisibleRows(roots, emptySet(), childrenCache)
+                buildVisibleRows(loaded.roots, emptySet(), childrenCache)
             }
             ui = ui.copy(
-                setup = st,
-                years = years,
-                selectedYear = activeYear,
+                isInitializing = false,
+                setup = loaded.status,
+                years = loaded.years,
+                selectedYear = loaded.activeYear,
                 expandedIds = emptySet(),
                 visibleRows = rows,
-                highlightNodeId = null
+                highlightNodeId = null,
+                ftEcmGroups = loaded.ftGroups,
+                ftExpandedEcms = emptySet(),
+                ftDtcByEcm = emptyMap(),
+                ftIsLoadingTree = false
             )
-            if (ui.searchQuery.trim().length >= 2 && activeYear.isNotEmpty()) {
-                runSearch(ui.searchQuery, activeYear, ui.searchFullText)
+            if (ui.searchQuery.trim().length >= 2 && loaded.activeYear.isNotEmpty()) {
+                runSearch(ui.searchQuery, loaded.activeYear, ui.searchFullText)
             }
         }
     }
 
+    private data class LoadedInitial(
+        val status: SetupStatus,
+        val years: List<String>,
+        val activeYear: String,
+        val roots: List<TreeNode>,
+        val ftGroups: List<FtEcmGroup>
+    )
+
     fun importFile(uri: Uri, targetName: String) {
         if (ui.isImporting) return
+        val isPl = ui.language == "pl"
         val label = when (targetName) {
-            WisStorage.DB_NAME -> "Kopiowanie wis.db..."
-            WisStorage.ZIP_NAME -> "Kopiowanie wis_assets.zip..."
-            else -> "Kopiowanie wis_ft.db..."
+            WisStorage.DB_NAME -> if (isPl) "Kopiowanie wis.db..." else "Copying wis.db..."
+            WisStorage.ZIP_NAME -> if (isPl) "Kopiowanie wis_assets.zip..." else "Copying wis_assets.zip..."
+            else -> if (isPl) "Kopiowanie wis_ft.db..." else "Copying wis_ft.db..."
         }
         if (targetName == WisStorage.ZIP_NAME) {
             ui = ui.copy(
@@ -103,6 +138,16 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
                 currentDocFile = null,
                 currentDocTitle = null,
                 currentDocTitlePl = null
+            )
+        }
+        if (targetName == WisStorage.FT_DB_NAME) {
+            ui = ui.copy(
+                ftCurrentNode = null,
+                ftBackStack = emptyList(),
+                ftResults = emptyList(),
+                ftEcmGroups = emptyList(),
+                ftExpandedEcms = emptySet(),
+                ftDtcByEcm = emptyMap()
             )
         }
         ui = ui.copy(isImporting = true, importLabel = label, importProgress = 0f, importError = null)
@@ -130,7 +175,7 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
                     isImporting = false,
                     importLabel = "",
                     importProgress = null,
-                    importError = e.message ?: "Błąd importu pliku."
+                    importError = e.message ?: if (isPl) "Błąd importu pliku." else "File import error."
                 )
             }
         }
@@ -140,30 +185,98 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
     fun closeReimport() { ui = ui.copy(showSetupOverlay = false, importError = null) }
     fun clearError() { ui = ui.copy(importError = null) }
 
+    // --- Ustawienia wyświetlania ---
+
+    fun updateTextScale(percent: Int) {
+        val clamped = percent.coerceIn(70, 200)
+        prefs.edit().putInt(KEY_TEXT_SCALE, clamped).apply()
+        ui = ui.copy(textScalePercent = clamped)
+    }
+
+    fun updateImageScale(percent: Int) {
+        val clamped = percent.coerceIn(25, 100)
+        prefs.edit().putInt(KEY_IMG_SCALE, clamped).apply()
+        ui = ui.copy(imageScalePercent = clamped)
+    }
+
+    fun updateUiTextScale(percent: Int) {
+        val clamped = percent.coerceIn(85, 130)
+        prefs.edit().putInt(KEY_UI_SCALE, clamped).apply()
+        ui = ui.copy(uiTextScalePercent = clamped)
+    }
+
+    fun setFitToScreen(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_FIT_SCREEN, enabled).apply()
+        ui = ui.copy(fitToScreen = enabled)
+    }
+
+    fun applyDisplayPreset(textPct: Int, imgPct: Int, uiPct: Int, fit: Boolean) {
+        prefs.edit()
+            .putInt(KEY_TEXT_SCALE, textPct)
+            .putInt(KEY_IMG_SCALE, imgPct)
+            .putInt(KEY_UI_SCALE, uiPct)
+            .putBoolean(KEY_FIT_SCREEN, fit)
+            .apply()
+        ui = ui.copy(
+            textScalePercent = textPct,
+            imageScalePercent = imgPct,
+            uiTextScalePercent = uiPct,
+            fitToScreen = fit
+        )
+    }
+
+    fun setLanguage(lang: String) {
+        if (lang == ui.language || (lang != "pl" && lang != "en")) return
+        prefs.edit().putString(KEY_LANG, lang).apply()
+        ui = ui.copy(language = lang)
+        reloadFtForCurrentLanguage(lang)
+    }
+
     fun toggleLanguage() {
         val next = if (ui.language == "pl") "en" else "pl"
-        prefs.edit().putString(KEY_LANG, next).apply()
-        // Drzewko, wyniki wyszukiwania, ulubione i tytul w TopBar przelaczaja sie od razu w pamieci.
-        ui = ui.copy(language = next)
+        setLanguage(next)
+    }
+
+    private fun reloadFtForCurrentLanguage(lang: String) {
+        val ftDb = storage.ftDatabase ?: return
 
         val curFt = ui.ftCurrentNode
-        val ftDb = storage.ftDatabase
-        if (curFt != null && ftDb != null) {
+        if (curFt != null) {
             viewModelScope.launch {
                 val reloaded = withContext(Dispatchers.IO) {
-                    ftDb.getNode(curFt.stepZip, curFt.nodeId, next)
+                    ftDb.getNode(curFt.stepZip, curFt.nodeId, lang)
                 }
-                if (reloaded != null && ui.language == next && ui.ftCurrentNode?.nodeId == curFt.nodeId) {
+                if (reloaded != null &&
+                    ui.language == lang &&
+                    ui.ftCurrentNode?.stepZip == curFt.stepZip &&
+                    ui.ftCurrentNode?.nodeId == curFt.nodeId
+                ) {
                     ui = ui.copy(ftCurrentNode = reloaded)
                 }
             }
         }
-        if (ui.showFaultTrace && ui.ftQuery.trim().length >= 2 && ftDb != null) {
+
+        if (ui.ftQuery.trim().length >= 2) {
             ftSearchJob?.cancel()
             val q = ui.ftQuery
             ftSearchJob = viewModelScope.launch {
-                runFtSearch(q, next)
+                runFtSearch(q, lang)
             }
+        }
+
+        val expanded = ui.ftExpandedEcms.toList()
+        val yr = if (ui.ftAllYears) null else ui.selectedYear.toIntOrNull()
+        if (expanded.isNotEmpty()) {
+            viewModelScope.launch {
+                val reloadedMap = withContext(Dispatchers.IO) {
+                    expanded.associateWith { ecm -> ftDb.getDtcByEcm(yr, ecm, lang) }
+                }
+                if (ui.language == lang) {
+                    ui = ui.copy(ftDtcByEcm = reloadedMap)
+                }
+            }
+        } else if (ui.ftDtcByEcm.isNotEmpty()) {
+            ui = ui.copy(ftDtcByEcm = emptyMap())
         }
     }
 
@@ -187,6 +300,15 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
             )
             if (ui.searchQuery.trim().length >= 2) {
                 runSearch(ui.searchQuery, year, ui.searchFullText)
+            }
+            if (!ui.ftAllYears) {
+                reloadFtTree(yearOverride = year)
+            }
+            if (ui.ftQuery.trim().length >= 2 && !ui.ftAllYears) {
+                ftSearchJob?.cancel()
+                val q = ui.ftQuery
+                val lang = ui.language
+                ftSearchJob = viewModelScope.launch { runFtSearch(q, lang) }
             }
         }
     }
@@ -246,6 +368,32 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
                 visibleRows = rows,
                 highlightNodeId = null
             )
+        }
+    }
+
+    fun expandTopLevel() {
+        val db = storage.database ?: return
+        val yr = ui.selectedYear
+        val roots = childrenCache[0L].orEmpty()
+        if (roots.isEmpty()) return
+        val branchRoots = roots.filter { it.kind != "doc" }
+        val missing = branchRoots.filter { it.id !in childrenCache }
+        viewModelScope.launch {
+            val loaded = if (missing.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    missing.associate { it.id to db.getChildren(yr, it.id) }
+                }
+            } else {
+                emptyMap()
+            }
+            if (ui.selectedYear != yr) return@launch
+            childrenCache.putAll(loaded)
+            val nextExpanded = ui.expandedIds + branchRoots.map { it.id }
+            val snapshot = childrenCache.toMap()
+            val rows = withContext(Dispatchers.Default) {
+                buildVisibleRows(roots, nextExpanded, snapshot)
+            }
+            ui = ui.copy(expandedIds = nextExpanded, visibleRows = rows)
         }
     }
 
@@ -332,6 +480,7 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
         if (url != null && url.contains("/wis/docs/")) {
             val file = url.substringAfter("/wis/docs/").substringBefore("?").substringBefore("#").lowercase()
             val cleanTitle = webTitle?.takeIf { it.isNotBlank() && !it.startsWith("http") }
+                ?.let { TextSanitizer.fixMojibake(it) }
             if (file.endsWith(".html") || file.endsWith(".htm")) {
                 if (file == ui.currentDocFile) {
                     if (ui.currentDocTitle.isNullOrBlank()) {
@@ -352,7 +501,7 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
                         val (en, pl) = pair
                         ui = ui.copy(
                             currentDocTitle = en.ifBlank { ui.currentDocTitle },
-                            currentDocTitlePl = pl.ifBlank { null }
+                            currentDocTitlePl = pl.ifBlank { ui.currentDocTitlePl }
                         )
                     }
                 }
@@ -406,10 +555,104 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         ui = ui.copy(showFaultTrace = true, ftError = null)
+        if (ui.ftEcmGroups.isEmpty()) {
+            reloadFtTree()
+        }
     }
 
     fun closeFaultTrace() {
         ui = ui.copy(showFaultTrace = false, ftError = null)
+    }
+
+    fun toggleFtAllYears() {
+        val nextAll = !ui.ftAllYears
+        ui = ui.copy(ftAllYears = nextAll, ftError = null)
+        reloadFtTree(allYearsOverride = nextAll)
+        if (ui.ftQuery.trim().length >= 2) {
+            ftSearchJob?.cancel()
+            val q = ui.ftQuery
+            val lang = ui.language
+            ftSearchJob = viewModelScope.launch { runFtSearch(q, lang) }
+        }
+    }
+
+    private fun reloadFtTree(
+        yearOverride: String? = null,
+        allYearsOverride: Boolean? = null
+    ) {
+        val ftDb = storage.ftDatabase ?: return
+        val useAll = allYearsOverride ?: ui.ftAllYears
+        val yr = if (useAll) null else (yearOverride ?: ui.selectedYear).toIntOrNull()
+        ui = ui.copy(ftIsLoadingTree = true, ftExpandedEcms = emptySet(), ftDtcByEcm = emptyMap())
+        viewModelScope.launch {
+            val groups = withContext(Dispatchers.IO) {
+                ftDb.getEcmGroups(yr)
+            }
+            if ((allYearsOverride == null || ui.ftAllYears == useAll)) {
+                ui = ui.copy(ftEcmGroups = groups, ftIsLoadingTree = false)
+            }
+        }
+    }
+
+    fun toggleFtEcm(ecmName: String) {
+        val currentExpanded = ui.ftExpandedEcms.toMutableSet()
+        if (!currentExpanded.add(ecmName)) {
+            currentExpanded.remove(ecmName)
+            ui = ui.copy(ftExpandedEcms = currentExpanded)
+            return
+        }
+
+        if (ui.ftDtcByEcm.containsKey(ecmName)) {
+            ui = ui.copy(ftExpandedEcms = currentExpanded)
+            return
+        }
+
+        val ftDb = storage.ftDatabase ?: return
+        val yr = if (ui.ftAllYears) null else ui.selectedYear.toIntOrNull()
+        val lang = ui.language
+        val snapshotAllYears = ui.ftAllYears
+        val snapshotYear = ui.selectedYear
+        ui = ui.copy(ftExpandedEcms = currentExpanded)
+        viewModelScope.launch {
+            val dtcs = withContext(Dispatchers.IO) {
+                ftDb.getDtcByEcm(yr, ecmName, lang)
+            }
+            if (ui.ftAllYears == snapshotAllYears && ui.selectedYear == snapshotYear && ui.language == lang) {
+                ui = ui.copy(ftDtcByEcm = ui.ftDtcByEcm + (ecmName to dtcs))
+            }
+        }
+    }
+
+    fun collapseAllFtEcms() {
+        ui = ui.copy(ftExpandedEcms = emptySet())
+    }
+
+    fun expandAllFtEcms() {
+        val ftDb = storage.ftDatabase ?: return
+        val groups = ui.ftEcmGroups
+        if (groups.isEmpty()) return
+        val yr = if (ui.ftAllYears) null else ui.selectedYear.toIntOrNull()
+        val lang = ui.language
+        val snapshotAllYears = ui.ftAllYears
+        val snapshotYear = ui.selectedYear
+        val missing = groups.map { it.ecmName }.filter { it !in ui.ftDtcByEcm }
+        if (missing.isEmpty()) {
+            ui = ui.copy(ftExpandedEcms = groups.map { it.ecmName }.toSet())
+            return
+        }
+        ui = ui.copy(ftIsLoadingTree = true)
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                missing.associateWith { ecm -> ftDb.getDtcByEcm(yr, ecm, lang) }
+            }
+            if (ui.ftAllYears == snapshotAllYears && ui.selectedYear == snapshotYear && ui.language == lang) {
+                ui = ui.copy(
+                    ftDtcByEcm = ui.ftDtcByEcm + loaded,
+                    ftExpandedEcms = groups.map { it.ecmName }.toSet(),
+                    ftIsLoadingTree = false
+                )
+            }
+        }
     }
 
     fun onFtSearchChanged(query: String) {
@@ -428,7 +671,7 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun runFtSearch(query: String, lang: String) {
         val ftDb = storage.ftDatabase ?: return
-        val yr = ui.selectedYear.toIntOrNull()
+        val yr = if (ui.ftAllYears) null else ui.selectedYear.toIntOrNull()
         ui = ui.copy(ftIsSearching = true)
         val hits = withContext(Dispatchers.IO) {
             ftDb.searchDtc(yr, query, lang, limit = 100)
@@ -441,13 +684,16 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
     fun startFtEntry(entryId: String) {
         val ftDb = storage.ftDatabase ?: return
         val lang = ui.language
+        val isPl = lang == "pl"
         viewModelScope.launch {
             val node = withContext(Dispatchers.IO) {
                 val target = ftDb.getEntryTarget(entryId) ?: return@withContext null
                 ftDb.getNode(target.first, target.second, lang)
             }
             if (node == null) {
-                ui = ui.copy(ftError = "Procedura niedostępna w danych WIS.")
+                ui = ui.copy(
+                    ftError = if (isPl) "Procedura niedostępna w danych WIS." else "Procedure unavailable in WIS data."
+                )
             } else {
                 ui = ui.copy(ftCurrentNode = node, ftBackStack = emptyList(), ftError = null)
             }
@@ -457,13 +703,16 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
     fun openFtStep(stepZip: String, nodeId: String) {
         val ftDb = storage.ftDatabase ?: return
         val lang = ui.language
+        val isPl = lang == "pl"
         val prev = ui.ftCurrentNode
         viewModelScope.launch {
             val node = withContext(Dispatchers.IO) {
                 ftDb.getNode(stepZip, nodeId, lang)
             }
             if (node == null) {
-                ui = ui.copy(ftError = "Krok niedostępny w danych WIS.")
+                ui = ui.copy(
+                    ftError = if (isPl) "Krok niedostępny w danych WIS." else "Step unavailable in WIS data."
+                )
             } else {
                 val stack = if (prev != null) {
                     ui.ftBackStack + (prev.stepZip to prev.nodeId)
@@ -478,7 +727,7 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
     fun ftGoBack() {
         val stack = ui.ftBackStack
         if (stack.isEmpty()) {
-            ui = ui.copy(ftCurrentNode = null, ftError = null)
+            ftResetToSearch()
             return
         }
         val (prevStep, prevNode) = stack.last()
@@ -491,6 +740,10 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
             }
             ui = ui.copy(ftCurrentNode = node, ftBackStack = nextStack, ftError = null)
         }
+    }
+
+    fun ftResetToSearch() {
+        ui = ui.copy(ftCurrentNode = null, ftBackStack = emptyList(), ftError = null)
     }
 
     fun isCurrentBookmarked(): Boolean {
@@ -540,8 +793,8 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
                         BookmarkEntry(
                             year = o.getString("y"),
                             docFile = o.getString("d"),
-                            title = o.getString("t"),
-                            titlePl = o.optString("t_pl", "")
+                            title = TextSanitizer.fixMojibake(o.getString("t")),
+                            titlePl = TextSanitizer.fixMojibake(o.optString("t_pl", ""))
                         )
                     )
                 }

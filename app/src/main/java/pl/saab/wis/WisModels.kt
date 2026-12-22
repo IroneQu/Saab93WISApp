@@ -44,6 +44,11 @@ data class BookmarkEntry(
         if (lang == "pl" && titlePl.isNotBlank()) titlePl else title
 }
 
+data class FtEcmGroup(
+    val ecmName: String,
+    val count: Int
+)
+
 data class FtDtcHit(
     val modelYear: Int,
     val ecmName: String,
@@ -85,6 +90,7 @@ data class SetupStatus(
 }
 
 data class WisUiState(
+    val isInitializing: Boolean = true,
     val setup: SetupStatus = SetupStatus(),
     val showSetupOverlay: Boolean = false,
     val isImporting: Boolean = false,
@@ -92,6 +98,12 @@ data class WisUiState(
     val importProgress: Float? = null,
     val importError: String? = null,
     val language: String = "en",
+    // Ustawienia wyświetlania
+    val textScalePercent: Int = 100,
+    val imageScalePercent: Int = 70,
+    val uiTextScalePercent: Int = 100,
+    val fitToScreen: Boolean = true,
+    // Dane drzewa WIS
     val years: List<String> = emptyList(),
     val selectedYear: String = "",
     val expandedIds: Set<Long> = emptySet(),
@@ -111,9 +123,14 @@ data class WisUiState(
     val pendingScrollToNodeId: Long? = null,
     // FaultTrace
     val showFaultTrace: Boolean = false,
+    val ftAllYears: Boolean = false,
     val ftQuery: String = "",
     val ftResults: List<FtDtcHit> = emptyList(),
     val ftIsSearching: Boolean = false,
+    val ftEcmGroups: List<FtEcmGroup> = emptyList(),
+    val ftExpandedEcms: Set<String> = emptySet(),
+    val ftDtcByEcm: Map<String, List<FtDtcHit>> = emptyMap(),
+    val ftIsLoadingTree: Boolean = false,
     val ftCurrentNode: FtNodeDetail? = null,
     val ftBackStack: List<Pair<String, String>> = emptyList(),
     val ftError: String? = null

@@ -16,27 +16,36 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
 import kotlinx.coroutines.launch
 import java.io.ByteArrayInputStream
+import kotlin.math.roundToInt
 
 private val SaabBlue = Color(0xFF1E3A5F)
+private val SaabGreen = Color(0xFF15803D)
 private val SaabHighlight = Color(0xFFFDE68A)
 private val SaabActiveBg = Color(0xFFDBEAFE)
 
@@ -47,10 +56,19 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            MaterialTheme(
-                colorScheme = lightColorScheme(primary = SaabBlue)
-            ) {
-                WisApp(vm)
+            val baseDensity = LocalDensity.current
+            val scaledDensity = remember(baseDensity, vm.ui.uiTextScalePercent) {
+                Density(
+                    density = baseDensity.density,
+                    fontScale = baseDensity.fontScale * (vm.ui.uiTextScalePercent / 100f)
+                )
+            }
+            CompositionLocalProvider(LocalDensity provides scaledDensity) {
+                MaterialTheme(
+                    colorScheme = lightColorScheme(primary = SaabBlue)
+                ) {
+                    WisApp(vm)
+                }
             }
         }
     }
@@ -59,30 +77,83 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun WisApp(vm: WisViewModel) {
     val ui = vm.ui
-    if (!ui.setup.isReady || ui.showSetupOverlay) {
-        SetupScreen(
-            ui = ui,
-            onPickDb = { vm.importFile(it, WisStorage.DB_NAME) },
-            onPickZip = { vm.importFile(it, WisStorage.ZIP_NAME) },
-            onPickFtDb = { vm.importFile(it, WisStorage.FT_DB_NAME) },
-            onDismiss = if (ui.setup.isReady) ({ vm.closeReimport() }) else null,
-            onClearError = { vm.clearError() }
-        )
-    } else {
-        WisMainScreen(vm)
+    when {
+        ui.isInitializing -> LoadingScreen(isPl = ui.language == "pl")
+        !ui.setup.isReady || ui.showSetupOverlay -> {
+            SettingsAndSetupScreen(
+                ui = ui,
+                isInitialSetup = !ui.setup.isReady,
+                onPickDb = { vm.importFile(it, WisStorage.DB_NAME) },
+                onPickZip = { vm.importFile(it, WisStorage.ZIP_NAME) },
+                onPickFtDb = { vm.importFile(it, WisStorage.FT_DB_NAME) },
+                onTextScaleChanged = { vm.updateTextScale(it) },
+                onImageScaleChanged = { vm.updateImageScale(it) },
+                onUiTextScaleChanged = { vm.updateUiTextScale(it) },
+                onFitToScreenChanged = { vm.setFitToScreen(it) },
+                onApplyPreset = { t, img, u, fit -> vm.applyDisplayPreset(t, img, u, fit) },
+                onSetLanguage = { vm.setLanguage(it) },
+                onDismiss = if (ui.setup.isReady) ({ vm.closeReimport() }) else null,
+                onClearError = { vm.clearError() }
+            )
+        }
+        else -> WisMainScreen(vm)
+    }
+}
+
+@Composable
+private fun LoadingScreen(isPl: Boolean) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.White),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                "Saab 9-3 WIS",
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                color = SaabBlue
+            )
+            CircularProgressIndicator(
+                color = SaabBlue,
+                strokeWidth = 3.dp
+            )
+            Text(
+                if (isPl) "Ładowanie danych..." else "Loading data...",
+                color = Color(0xFF64748B),
+                fontSize = 14.sp
+            )
+        }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SetupScreen(
+private fun SettingsAndSetupScreen(
     ui: WisUiState,
+    isInitialSetup: Boolean,
     onPickDb: (android.net.Uri) -> Unit,
     onPickZip: (android.net.Uri) -> Unit,
     onPickFtDb: (android.net.Uri) -> Unit,
+    onTextScaleChanged: (Int) -> Unit,
+    onImageScaleChanged: (Int) -> Unit,
+    onUiTextScaleChanged: (Int) -> Unit,
+    onFitToScreenChanged: (Boolean) -> Unit,
+    onApplyPreset: (Int, Int, Int, Boolean) -> Unit,
+    onSetLanguage: (String) -> Unit,
     onDismiss: (() -> Unit)?,
     onClearError: () -> Unit
 ) {
+    val isPl = ui.language == "pl"
+
+    BackHandler(enabled = onDismiss != null && !ui.isImporting) {
+        onDismiss?.invoke()
+    }
+
     val dbLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onPickDb(uri)
     }
@@ -96,12 +167,24 @@ private fun SetupScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Saab 9-3 WIS — Konfiguracja", color = Color.White) },
+                title = {
+                    Text(
+                        when {
+                            isInitialSetup && isPl -> "Saab 9-3 WIS — Konfiguracja"
+                            isInitialSetup -> "Saab 9-3 WIS — Setup"
+                            isPl -> "Ustawienia aplikacji"
+                            else -> "App Settings"
+                        },
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = SaabBlue),
                 actions = {
                     if (onDismiss != null && !ui.isImporting) {
                         TextButton(onClick = onDismiss) {
-                            Text("Wróć", color = Color.White)
+                            Text(if (isPl) "Wróć" else "Back", color = Color.White)
                         }
                     }
                 }
@@ -112,38 +195,116 @@ private fun SetupScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(
-                "Wgraj pliki z folderu android_pack (np. skopiowane do Pobrane). " +
-                    "Aplikacja skopiuje je raz do pamięci wewnętrznej — po imporcie kopie z Pobranych możesz usunąć.",
-                style = MaterialTheme.typography.bodyMedium
-            )
+            if (!isInitialSetup) {
+                DisplaySettingsCard(
+                    ui = ui,
+                    isPl = isPl,
+                    onTextScaleChanged = onTextScaleChanged,
+                    onImageScaleChanged = onImageScaleChanged,
+                    onUiTextScaleChanged = onUiTextScaleChanged,
+                    onFitToScreenChanged = onFitToScreenChanged,
+                    onApplyPreset = onApplyPreset
+                )
+
+                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            if (isPl) "Język interfejsu i dokumentów" else "Interface & document language",
+                            fontWeight = FontWeight.SemiBold,
+                            color = SaabBlue
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            FilterChip(
+                                selected = isPl,
+                                onClick = { onSetLanguage("pl") },
+                                label = { Text("Polski (PL)") }
+                            )
+                            FilterChip(
+                                selected = !isPl,
+                                onClick = { onSetLanguage("en") },
+                                label = { Text("English (EN)") }
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    if (isPl) "Pliki danych offline" else "Offline data files",
+                    fontWeight = FontWeight.SemiBold,
+                    color = SaabBlue,
+                    modifier = Modifier.padding(top = 6.dp, start = 4.dp)
+                )
+            } else {
+                Text(
+                    if (isPl) {
+                        "Wgraj pliki z folderu android_pack (np. skopiowane do Pobrane). " +
+                            "Aplikacja skopiuje je raz do pamięci wewnętrznej — po imporcie kopie z Pobranych możesz usunąć."
+                    } else {
+                        "Select files from android_pack (e.g., copied to Downloads). " +
+                            "The app copies them once to internal storage — you can delete the copies afterwards."
+                    },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
 
             SetupCard(
-                title = "1. Baza indeksów i wyszukiwarki (wis.db)",
-                statusText = if (ui.setup.hasDb) "OK (${ui.setup.dbSizeMb} MB)" else "Brak pliku",
+                title = if (isPl) "1. Baza indeksów i wyszukiwarki (wis.db)" else "1. Index & search database (wis.db)",
+                statusText = if (ui.setup.hasDb) {
+                    "OK (${ui.setup.dbSizeMb} MB)"
+                } else {
+                    if (isPl) "Brak pliku" else "Missing file"
+                },
                 isDone = ui.setup.hasDb,
-                buttonLabel = if (ui.setup.hasDb) "Podmień wis.db" else "Wybierz wis.db",
+                buttonLabel = if (ui.setup.hasDb) {
+                    if (isPl) "Podmień wis.db" else "Replace wis.db"
+                } else {
+                    if (isPl) "Wybierz wis.db" else "Select wis.db"
+                },
                 enabled = !ui.isImporting,
                 onClick = { dbLauncher.launch(arrayOf("*/*")) }
             )
 
             SetupCard(
-                title = "2. Archiwum procedur i rysunków (wis_assets.zip)",
-                statusText = if (ui.setup.hasZip) "OK (${ui.setup.zipSizeMb} MB)" else "Brak pliku",
+                title = if (isPl) "2. Archiwum procedur i rysunków (wis_assets.zip)" else "2. Procedures & images archive (wis_assets.zip)",
+                statusText = if (ui.setup.hasZip) {
+                    "OK (${ui.setup.zipSizeMb} MB)"
+                } else {
+                    if (isPl) "Brak pliku" else "Missing file"
+                },
                 isDone = ui.setup.hasZip,
-                buttonLabel = if (ui.setup.hasZip) "Podmień wis_assets.zip" else "Wybierz wis_assets.zip",
+                buttonLabel = if (ui.setup.hasZip) {
+                    if (isPl) "Podmień wis_assets.zip" else "Replace wis_assets.zip"
+                } else {
+                    if (isPl) "Wybierz wis_assets.zip" else "Select wis_assets.zip"
+                },
                 enabled = !ui.isImporting,
                 onClick = { zipLauncher.launch(arrayOf("*/*")) }
             )
 
             SetupCard(
-                title = "3. FaultTrace — diagnostyka DTC (wis_ft.db, opcjonalnie)",
-                statusText = if (ui.setup.hasFtDb) "OK (${ui.setup.ftDbSizeMb} MB)" else "Nie wgrano (opcjonalne)",
+                title = if (isPl) {
+                    "3. FaultTrace — diagnostyka DTC (wis_ft.db, opcjonalnie)"
+                } else {
+                    "3. FaultTrace — DTC diagnostics (wis_ft.db, optional)"
+                },
+                statusText = if (ui.setup.hasFtDb) {
+                    "OK (${ui.setup.ftDbSizeMb} MB)"
+                } else {
+                    if (isPl) "Nie wgrano (opcjonalne)" else "Not loaded (optional)"
+                },
                 isDone = ui.setup.hasFtDb,
-                buttonLabel = if (ui.setup.hasFtDb) "Podmień wis_ft.db" else "Wybierz wis_ft.db",
+                buttonLabel = if (ui.setup.hasFtDb) {
+                    if (isPl) "Podmień wis_ft.db" else "Replace wis_ft.db"
+                } else {
+                    if (isPl) "Wybierz wis_ft.db" else "Select wis_ft.db"
+                },
                 enabled = !ui.isImporting,
                 onClick = { ftLauncher.launch(arrayOf("*/*")) }
             )
@@ -182,6 +343,223 @@ private fun SetupScreen(
                     }
                 }
             }
+
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun DisplaySettingsCard(
+    ui: WisUiState,
+    isPl: Boolean,
+    onTextScaleChanged: (Int) -> Unit,
+    onImageScaleChanged: (Int) -> Unit,
+    onUiTextScaleChanged: (Int) -> Unit,
+    onFitToScreenChanged: (Boolean) -> Unit,
+    onApplyPreset: (Int, Int, Int, Boolean) -> Unit
+) {
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                if (isPl) "Wyświetlanie i czytelność" else "Display & readability",
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 16.sp,
+                color = SaabBlue
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        if (isPl) "Dopasuj dokumenty do ekranu" else "Fit documents to screen width",
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 14.sp
+                    )
+                    Text(
+                        if (isPl) {
+                            "Zapobiega pomniejszaniu tekstu do widoku komputerowego."
+                        } else {
+                            "Prevents shrinking text down to desktop layout width."
+                        },
+                        color = Color(0xFF64748B),
+                        fontSize = 12.sp
+                    )
+                }
+                Switch(
+                    checked = ui.fitToScreen,
+                    onCheckedChange = onFitToScreenChanged
+                )
+            }
+
+            HorizontalDivider(color = Color(0xFFE2E8F0))
+
+            // Skala tekstu dokumentów & FaultTrace
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        if (isPl) "Skala tekstu (dokumenty i FaultTrace)" else "Text size (docs & FaultTrace)",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        "${ui.textScalePercent}%",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SaabBlue
+                    )
+                }
+                Slider(
+                    value = ui.textScalePercent.toFloat(),
+                    onValueChange = { raw ->
+                        val snapped = ((raw / 10f).roundToInt() * 10).coerceIn(70, 200)
+                        onTextScaleChanged(snapped)
+                    },
+                    valueRange = 70f..200f,
+                    steps = 12
+                )
+            }
+
+            // Rozmiar zdjęć i schematów
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        if (isPl) "Rozmiar zdjęć i schematów" else "Images & diagrams max size",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        "${ui.imageScalePercent}%",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SaabBlue
+                    )
+                }
+                Slider(
+                    value = ui.imageScalePercent.toFloat(),
+                    onValueChange = { raw ->
+                        val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(25, 100)
+                        onImageScaleChanged(snapped)
+                    },
+                    valueRange = 25f..100f,
+                    steps = 14
+                )
+            }
+
+            // Skala tekstu interfejsu (menu / przyciski / listy)
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        if (isPl) "Skala tekstu w interfejsie" else "App UI text scale",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        "${ui.uiTextScalePercent}%",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SaabBlue
+                    )
+                }
+                Slider(
+                    value = ui.uiTextScalePercent.toFloat(),
+                    onValueChange = { raw ->
+                        val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(85, 130)
+                        onUiTextScaleChanged(snapped)
+                    },
+                    valueRange = 85f..130f,
+                    steps = 8
+                )
+            }
+
+            // Podgląd proporcji tekstu i rysunku
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFFF8FAFC), RoundedCornerShape(8.dp))
+                    .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(8.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    if (isPl) {
+                        "Podgląd: moment dokręcania 110 Nm"
+                    } else {
+                        "Preview: tightening torque 110 Nm"
+                    },
+                    fontSize = (13f * (ui.textScalePercent / 100f)).coerceIn(9f, 24f).sp,
+                    color = Color(0xFF1E293B),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(ui.imageScalePercent / 100f)
+                        .height(34.dp)
+                        .background(Color(0xFFDBEAFE), RoundedCornerShape(4.dp))
+                        .border(1.dp, SaabBlue.copy(alpha = 0.4f), RoundedCornerShape(4.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        if (isPl) "Rysunek (${ui.imageScalePercent}%)" else "Image (${ui.imageScalePercent}%)",
+                        fontSize = 11.sp,
+                        color = SaabBlue
+                    )
+                }
+            }
+
+            Text(
+                if (isPl) {
+                    "W dokumentach i FaultTrace możesz nadal powiększać rysunki palcami (pinch-to-zoom)."
+                } else {
+                    "You can still pinch-to-zoom images and diagrams inside documents and FaultTrace."
+                },
+                fontSize = 12.sp,
+                color = Color(0xFF64748B)
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { onApplyPreset(100, 70, 100, true) },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        if (isPl) "Zalecane" else "Recommended",
+                        maxLines = 1,
+                        fontSize = 12.sp
+                    )
+                }
+                OutlinedButton(
+                    onClick = { onApplyPreset(100, 100, 100, true) },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        if (isPl) "Reset (100%)" else "Reset (100%)",
+                        maxLines = 1,
+                        fontSize = 12.sp
+                    )
+                }
+            }
         }
     }
 }
@@ -203,7 +581,7 @@ private fun SetupCard(
             Text(title, fontWeight = FontWeight.SemiBold)
             Text(
                 statusText,
-                color = if (isDone) Color(0xFF15803D) else Color(0xFF64748B),
+                color = if (isDone) SaabGreen else Color(0xFF64748B),
                 style = MaterialTheme.typography.bodySmall
             )
             Button(onClick = onClick, enabled = enabled) {
@@ -217,6 +595,7 @@ private fun SetupCard(
 @Composable
 private fun WisMainScreen(vm: WisViewModel) {
     val ui = vm.ui
+    val isPl = ui.language == "pl"
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -225,6 +604,7 @@ private fun WisMainScreen(vm: WisViewModel) {
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
     var lastLoadedSeq by remember(webViewRef) { mutableIntStateOf(-1) }
+    var lastFitToScreen by remember(webViewRef) { mutableStateOf<Boolean?>(null) }
 
     val assetLoader = remember {
         WebViewAssetLoader.Builder()
@@ -258,9 +638,20 @@ private fun WisMainScreen(vm: WisViewModel) {
         }
     }
 
-    // Aktualizacja klasy lang-en / lang-pl w WebView po kliknięciu przycisku EN/PL
     LaunchedEffect(webViewRef, ui.language) {
         applyLangToWebView(webViewRef, ui.language)
+    }
+
+    LaunchedEffect(webViewRef, ui.textScalePercent, ui.imageScalePercent, ui.fitToScreen) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        val prevFit = lastFitToScreen
+        lastFitToScreen = ui.fitToScreen
+        if (prevFit != null && prevFit != ui.fitToScreen && ui.docLoadToken != null) {
+            wv.settings.loadWithOverviewMode = !ui.fitToScreen
+            wv.reload()
+        } else {
+            applyDisplaySettingsToWebView(wv, ui.textScalePercent, ui.imageScalePercent, ui.fitToScreen)
+        }
     }
 
     BackHandler(enabled = drawerState.isOpen || ui.showFaultTrace || canGoBack) {
@@ -294,7 +685,11 @@ private fun WisMainScreen(vm: WisViewModel) {
                                 onClick = { yearMenuOpen = true },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("Rocznik ${ui.selectedYear} ▾")
+                                Text(
+                                    if (isPl) "Rocznik ${ui.selectedYear} ▾" else "Model year ${ui.selectedYear} ▾",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             DropdownMenu(
                                 expanded = yearMenuOpen,
@@ -302,7 +697,7 @@ private fun WisMainScreen(vm: WisViewModel) {
                             ) {
                                 ui.years.forEach { yr ->
                                     DropdownMenuItem(
-                                        text = { Text("Model year $yr") },
+                                        text = { Text(if (isPl) "Rocznik $yr" else "Model year $yr") },
                                         onClick = {
                                             yearMenuOpen = false
                                             vm.selectYear(yr)
@@ -311,8 +706,21 @@ private fun WisMainScreen(vm: WisViewModel) {
                                 }
                             }
                         }
-                        TextButton(onClick = { vm.collapseAll() }) {
-                            Text("Zwiń")
+                        val hasExpanded = ui.expandedIds.isNotEmpty()
+                        TextButton(
+                            onClick = {
+                                if (hasExpanded) vm.collapseAll() else vm.expandTopLevel()
+                            },
+                            enabled = ui.visibleRows.isNotEmpty()
+                        ) {
+                            Text(
+                                when {
+                                    hasExpanded && isPl -> "Zwiń"
+                                    hasExpanded -> "Collapse"
+                                    isPl -> "Rozwiń"
+                                    else -> "Expand"
+                                }
+                            )
                         }
                     }
 
@@ -325,12 +733,17 @@ private fun WisMainScreen(vm: WisViewModel) {
                         FilterChip(
                             selected = ui.drawerTab == 0,
                             onClick = { vm.setDrawerTab(0) },
-                            label = { Text("Spis") }
+                            label = { Text(if (isPl) "Spis" else "Contents") }
                         )
                         FilterChip(
                             selected = ui.drawerTab == 1,
                             onClick = { vm.setDrawerTab(1) },
-                            label = { Text("Ulubione (${ui.bookmarks.size})") }
+                            label = {
+                                Text(
+                                    if (isPl) "Ulubione (${ui.bookmarks.size})"
+                                    else "Bookmarks (${ui.bookmarks.size})"
+                                )
+                            }
                         )
                     }
 
@@ -342,7 +755,12 @@ private fun WisMainScreen(vm: WisViewModel) {
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                             singleLine = true,
-                            placeholder = { Text("Szukaj: P0300, B207, 110 Nm...") },
+                            placeholder = {
+                                Text(
+                                    if (isPl) "Szukaj: P0300, B207, 110 Nm..."
+                                    else "Search: P0300, B207, 110 Nm..."
+                                )
+                            },
                             trailingIcon = {
                                 if (ui.searchQuery.isNotEmpty()) {
                                     TextButton(onClick = { vm.onSearchChanged("") }) {
@@ -361,7 +779,12 @@ private fun WisMainScreen(vm: WisViewModel) {
                             FilterChip(
                                 selected = ui.searchFullText,
                                 onClick = { vm.toggleFullText() },
-                                label = { Text("Szukaj też w treści HTML") }
+                                label = {
+                                    Text(
+                                        if (isPl) "Szukaj też w treści HTML"
+                                        else "Search inside HTML body"
+                                    )
+                                }
                             )
                             if (ui.isSearching) {
                                 CircularProgressIndicator(
@@ -384,7 +807,11 @@ private fun WisMainScreen(vm: WisViewModel) {
                                     contentAlignment = Alignment.TopCenter
                                 ) {
                                     Text(
-                                        "Brak ulubionych. Otwórz procedurę i kliknij ☆ w górnym pasku.",
+                                        if (isPl) {
+                                            "Brak ulubionych. Otwórz procedurę i kliknij ☆ w górnym pasku."
+                                        } else {
+                                            "No bookmarks yet. Open a procedure and tap ☆ in the top bar."
+                                        },
                                         color = Color(0xFF64748B)
                                     )
                                 }
@@ -421,8 +848,13 @@ private fun WisMainScreen(vm: WisViewModel) {
 
                         ui.searchQuery.trim().length >= 2 -> {
                             Text(
-                                "Wyniki: ${ui.searchResults.size}" +
-                                    if (ui.searchResults.size >= 150) " (pierwsze 150)" else "",
+                                if (isPl) {
+                                    "Wyniki: ${ui.searchResults.size}" +
+                                        if (ui.searchResults.size >= 150) " (pierwsze 150)" else ""
+                                } else {
+                                    "Results: ${ui.searchResults.size}" +
+                                        if (ui.searchResults.size >= 150) " (first 150)" else ""
+                                },
                                 fontSize = 12.sp,
                                 color = Color(0xFF64748B),
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
@@ -477,6 +909,7 @@ private fun WisMainScreen(vm: WisViewModel) {
                                     val padStart = (10 + row.depth * 14).dp
                                     if (n.kind == "doc") {
                                         val hasFile = n.docFile != null
+                                        val missingLbl = if (isPl) " [brak pliku]" else " [missing file]"
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -488,7 +921,7 @@ private fun WisMainScreen(vm: WisViewModel) {
                                                 .padding(start = padStart, end = 12.dp, top = 7.dp, bottom = 7.dp)
                                         ) {
                                             Text(
-                                                text = n.displayTitle(ui.language) + if (!hasFile) " [brak pliku]" else "",
+                                                text = n.displayTitle(ui.language) + if (!hasFile) missingLbl else "",
                                                 fontSize = 13.sp,
                                                 color = if (hasFile) Color(0xFF1D4ED8) else Color(0xFF94A3B8),
                                                 fontWeight = if (isActiveDoc) FontWeight.SemiBold else FontWeight.Normal,
@@ -601,6 +1034,9 @@ private fun WisMainScreen(vm: WisViewModel) {
                 WisWebView(
                     assetLoader = assetLoader,
                     currentLanguage = ui.language,
+                    textScalePercent = ui.textScalePercent,
+                    imageScalePercent = ui.imageScalePercent,
+                    fitToScreen = ui.fitToScreen,
                     onWebViewReady = { webViewRef = it },
                     onCanGoBackChanged = { canGoBack = it },
                     onPageTitleChanged = { url, title -> vm.updateTitleFromWebView(url, title) },
@@ -608,14 +1044,14 @@ private fun WisMainScreen(vm: WisViewModel) {
                     onUnsupportedMedia = { name ->
                         Toast.makeText(
                             context,
-                            "Format nieobsługiwany w WebView: $name",
+                            if (isPl) "Format nieobsługiwany w WebView: $name" else "Unsupported format in WebView: $name",
                             Toast.LENGTH_SHORT
                         ).show()
                     },
                     onExternalBlocked = {
                         Toast.makeText(
                             context,
-                            "Link zewnętrzny (aplikacja działa offline)",
+                            if (isPl) "Link zewnętrzny (aplikacja działa offline)" else "External link (offline mode)",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
@@ -638,17 +1074,18 @@ private fun WisMainScreen(vm: WisViewModel) {
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "Rocznik: MY ${ui.selectedYear} · tryb offline",
+                            if (isPl) "Rocznik: MY ${ui.selectedYear} · tryb offline"
+                            else "Model year: ${ui.selectedYear} · offline mode",
                             color = Color(0xFF64748B)
                         )
                         Spacer(Modifier.height(20.dp))
                         Button(onClick = { scope.launch { drawerState.open() } }) {
-                            Text("Otwórz spis treści / szukaj")
+                            Text(if (isPl) "Otwórz spis treści / szukaj" else "Open contents / search")
                         }
                         if (ui.setup.hasFtDb) {
                             Spacer(Modifier.height(10.dp))
                             OutlinedButton(onClick = { vm.openFaultTrace() }) {
-                                Text("Uruchom FaultTrace (DTC)")
+                                Text(if (isPl) "Uruchom FaultTrace (DTC)" else "Open FaultTrace (DTC)")
                             }
                         }
                     }
@@ -659,18 +1096,31 @@ private fun WisMainScreen(vm: WisViewModel) {
                         ui = ui,
                         assetLoader = assetLoader,
                         onQueryChanged = { vm.onFtSearchChanged(it) },
+                        onToggleAllYears = { vm.toggleFtAllYears() },
+                        onToggleEcm = { vm.toggleFtEcm(it) },
+                        onExpandAllEcms = { vm.expandAllFtEcms() },
+                        onCollapseAllEcms = { vm.collapseAllFtEcms() },
                         onSelectEntry = { vm.startFtEntry(it) },
                         onEdgeClick = { edge ->
                             when (edge.resolveStatus) {
                                 "ok" -> vm.openFtStep(edge.toStep, edge.toNode)
                                 "terminal" -> {
-                                    Toast.makeText(context, "Koniec procedury FaultTrace", Toast.LENGTH_SHORT).show()
-                                    vm.ftGoBack()
+                                    Toast.makeText(
+                                        context,
+                                        if (isPl) "Zakończono procedurę FaultTrace" else "FaultTrace procedure completed",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    vm.ftResetToSearch()
                                 }
-                                else -> Toast.makeText(context, "Krok niedostępny w danych WIS", Toast.LENGTH_SHORT).show()
+                                else -> Toast.makeText(
+                                    context,
+                                    if (isPl) "Krok niedostępny w danych WIS" else "Step unavailable in WIS data",
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             }
                         },
                         onBack = { vm.ftGoBack() },
+                        onReturnToSearch = { vm.ftResetToSearch() },
                         onClose = { vm.closeFaultTrace() }
                     )
                 }
@@ -679,17 +1129,36 @@ private fun WisMainScreen(vm: WisViewModel) {
     }
 }
 
+private sealed class FtTreeRow(val key: String) {
+    class EcmHeader(
+        val group: FtEcmGroup,
+        val isExpanded: Boolean
+    ) : FtTreeRow("ecm_${group.ecmName}")
+
+    class DtcLeaf(
+        val hit: FtDtcHit,
+        uniqueKey: String
+    ) : FtTreeRow(uniqueKey)
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun FaultTraceScreen(
     ui: WisUiState,
     assetLoader: WebViewAssetLoader,
     onQueryChanged: (String) -> Unit,
+    onToggleAllYears: () -> Unit,
+    onToggleEcm: (String) -> Unit,
+    onExpandAllEcms: () -> Unit,
+    onCollapseAllEcms: () -> Unit,
     onSelectEntry: (String) -> Unit,
     onEdgeClick: (FtEdge) -> Unit,
     onBack: () -> Unit,
+    onReturnToSearch: () -> Unit,
     onClose: () -> Unit
 ) {
+    val isPl = ui.language == "pl"
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -709,9 +1178,62 @@ private fun FaultTraceScreen(
                     onValueChange = onQueryChanged,
                     modifier = Modifier.weight(1f),
                     singleLine = true,
-                    placeholder = { Text("Kod DTC lub moduł: P0300, B1927, ACC...") }
+                    placeholder = {
+                        Text(
+                            if (isPl) "Kod DTC lub moduł: P0300, B1927, ACC..."
+                            else "DTC code or module: P0300, B1927, ACC..."
+                        )
+                    },
+                    trailingIcon = {
+                        if (ui.ftQuery.isNotEmpty()) {
+                            TextButton(onClick = { onQueryChanged("") }) {
+                                Text("×", fontSize = 18.sp)
+                            }
+                        }
+                    }
                 )
-                TextButton(onClick = onClose) { Text("Zamknij") }
+                TextButton(onClick = onClose) {
+                    Text(if (isPl) "Zamknij" else "Close")
+                }
+            }
+
+            // Filtr rocznika + przycisk Zwiń / Rozwiń dla drzewa błędów
+            val showingTree = ui.ftQuery.trim().length < 2
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = !ui.ftAllYears,
+                    onClick = { if (ui.ftAllYears) onToggleAllYears() },
+                    label = { Text("MY ${ui.selectedYear}") }
+                )
+                FilterChip(
+                    selected = ui.ftAllYears,
+                    onClick = { if (!ui.ftAllYears) onToggleAllYears() },
+                    label = { Text(if (isPl) "Wszystkie" else "All years") }
+                )
+                Spacer(Modifier.weight(1f))
+                if (showingTree && ui.ftEcmGroups.isNotEmpty()) {
+                    val anyExpanded = ui.ftExpandedEcms.isNotEmpty()
+                    TextButton(
+                        onClick = {
+                            if (anyExpanded) onCollapseAllEcms() else onExpandAllEcms()
+                        }
+                    ) {
+                        Text(
+                            when {
+                                anyExpanded && isPl -> "Zwiń"
+                                anyExpanded -> "Collapse"
+                                isPl -> "Rozwiń"
+                                else -> "Expand"
+                            }
+                        )
+                    }
+                }
             }
 
             if (ui.ftError != null) {
@@ -723,32 +1245,151 @@ private fun FaultTraceScreen(
                 )
             }
 
-            if (ui.ftIsSearching) {
+            if (ui.ftIsSearching || ui.ftIsLoadingTree) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
-            if (ui.ftQuery.trim().length < 2) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    contentAlignment = Alignment.TopCenter
-                ) {
+            HorizontalDivider(modifier = Modifier.padding(top = 4.dp))
+
+            if (showingTree) {
+                val treeRows = remember(ui.ftEcmGroups, ui.ftExpandedEcms, ui.ftDtcByEcm) {
+                    buildList {
+                        for (g in ui.ftEcmGroups) {
+                            val isExp = ui.ftExpandedEcms.contains(g.ecmName)
+                            add(FtTreeRow.EcmHeader(g, isExp))
+                            if (isExp) {
+                                val dtcs = ui.ftDtcByEcm[g.ecmName].orEmpty()
+                                dtcs.forEachIndexed { idx, hit ->
+                                    add(
+                                        FtTreeRow.DtcLeaf(
+                                            hit = hit,
+                                            uniqueKey = "dtc_${g.ecmName}_${hit.modelYear}_${hit.entryId}_$idx"
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (ui.ftEcmGroups.isEmpty() && !ui.ftIsLoadingTree) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            if (isPl) {
+                                if (ui.ftAllYears) "Brak kodów DTC w bazie wis_ft.db."
+                                else "Brak kodów DTC dla rocznika MY ${ui.selectedYear}."
+                            } else {
+                                if (ui.ftAllYears) "No DTC codes in wis_ft.db."
+                                else "No DTC codes for MY ${ui.selectedYear}."
+                            },
+                            color = Color(0xFF64748B)
+                        )
+                        if (!ui.ftAllYears) {
+                            OutlinedButton(onClick = onToggleAllYears) {
+                                Text(if (isPl) "Pokaż wszystkie roczniki" else "Show all model years")
+                            }
+                        }
+                    }
+                } else {
                     Text(
-                        "Wpisz kod błędu DTC (np. P0300, B1927) lub nazwę modułu dla MY ${ui.selectedYear}.",
-                        color = Color(0xFF64748B)
+                        if (isPl) {
+                            "Drzewo błędów · moduły: ${ui.ftEcmGroups.size}"
+                        } else {
+                            "Fault tree · modules: ${ui.ftEcmGroups.size}"
+                        },
+                        fontSize = 12.sp,
+                        color = Color(0xFF64748B),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                     )
+                    LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        items(treeRows, key = { it.key }) { row ->
+                            when (row) {
+                                is FtTreeRow.EcmHeader -> {
+                                    val arrow = if (row.isExpanded) "▾ " else "▸ "
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(if (row.isExpanded) Color(0xFFF1F5F9) else Color.White)
+                                            .clickable { onToggleEcm(row.group.ecmName) }
+                                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "$arrow${row.group.ecmName}",
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 14.sp,
+                                            color = SaabBlue,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "(${row.group.count})",
+                                            fontSize = 12.sp,
+                                            color = Color(0xFF64748B)
+                                        )
+                                    }
+                                    HorizontalDivider(color = Color(0xFFE2E8F0))
+                                }
+
+                                is FtTreeRow.DtcLeaf -> {
+                                    val hit = row.hit
+                                    val isOk = hit.resolveStatus == "ok"
+                                    val yrSuffix = if (ui.ftAllYears) " (MY ${hit.modelYear})" else ""
+                                    val missingSuffix = if (!isOk) {
+                                        if (isPl) " [brak procedury]" else " [no procedure]"
+                                    } else {
+                                        ""
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable(enabled = isOk) { onSelectEntry(hit.entryId) }
+                                            .padding(start = 30.dp, end = 14.dp, top = 9.dp, bottom = 9.dp)
+                                    ) {
+                                        Text(
+                                            text = "${hit.dtcRaw}$yrSuffix$missingSuffix",
+                                            color = if (isOk) Color(0xFF1D4ED8) else Color(0xFF94A3B8),
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 14.sp
+                                        )
+                                        if (hit.symptom.isNotBlank()) {
+                                            Text(
+                                                text = hit.symptom,
+                                                color = Color(0xFF475569),
+                                                fontSize = 12.sp,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    HorizontalDivider(color = Color(0xFFEDF2F7))
+                                }
+                            }
+                        }
+                    }
                 }
             } else {
                 Text(
-                    "Znaleziono: ${ui.ftResults.size}",
+                    if (isPl) "Znaleziono: ${ui.ftResults.size}" else "Found: ${ui.ftResults.size}",
                     fontSize = 12.sp,
                     color = Color(0xFF64748B),
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                 )
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(ui.ftResults) { hit ->
                         val isOk = hit.resolveStatus == "ok"
+                        val missingSuffix = if (!isOk) {
+                            if (isPl) " [brak procedury]" else " [no procedure]"
+                        } else {
+                            ""
+                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -756,8 +1397,7 @@ private fun FaultTraceScreen(
                                 .padding(horizontal = 14.dp, vertical = 10.dp)
                         ) {
                             Text(
-                                "${hit.dtcRaw} · ${hit.ecmName} (MY ${hit.modelYear})" +
-                                    if (!isOk) " [brak procedury]" else "",
+                                "${hit.dtcRaw} · ${hit.ecmName} (MY ${hit.modelYear})$missingSuffix",
                                 color = if (isOk) Color(0xFF1D4ED8) else Color(0xFF94A3B8),
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 14.sp
@@ -782,24 +1422,44 @@ private fun FaultTraceScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Color(0xFFF1F5F9))
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = onBack) { Text("‹ Wstecz") }
+                TextButton(onClick = onBack) {
+                    Text(if (isPl) "‹ Wstecz" else "‹ Back")
+                }
                 Text(
-                    node.title.ifBlank { "Krok ${node.nodeId}" },
+                    node.title.ifBlank {
+                        if (isPl) "Krok ${node.nodeId}" else "Step ${node.nodeId}"
+                    },
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 14.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                TextButton(onClick = onClose) { Text("Zamknij") }
+                if (ui.ftBackStack.isNotEmpty()) {
+                    TextButton(onClick = onReturnToSearch) {
+                        Text(if (isPl) "Lista" else "List")
+                    }
+                }
+                TextButton(onClick = onClose) {
+                    Text(if (isPl) "Zamknij" else "Close")
+                }
             }
 
-            val htmlContent = remember(node.stepZip, node.nodeId, node.bodyText, node.question, node.assets) {
-                buildFtHtml(node)
+            val htmlContent = remember(
+                node.stepZip,
+                node.nodeId,
+                node.bodyText,
+                node.question,
+                node.assets,
+                ui.imageScalePercent
+            ) {
+                buildFtHtml(node, ui.imageScalePercent)
             }
+
+            val textScaleRef = rememberUpdatedState(ui.textScalePercent)
 
             AndroidView(
                 modifier = Modifier
@@ -814,6 +1474,7 @@ private fun FaultTraceScreen(
                         settings.builtInZoomControls = true
                         settings.displayZoomControls = false
                         settings.supportZoom()
+                        settings.textZoom = textScaleRef.value.coerceIn(70, 220)
                         webViewClient = object : WebViewClient() {
                             override fun shouldInterceptRequest(
                                 view: WebView,
@@ -825,30 +1486,86 @@ private fun FaultTraceScreen(
                     }
                 },
                 update = { wv ->
-                    wv.loadDataWithBaseURL(
-                        "https://appassets.androidplatform.net/ft/",
-                        htmlContent,
-                        "text/html",
-                        "utf-8",
-                        null
-                    )
+                    wv.settings.textZoom = ui.textScalePercent.coerceIn(70, 220)
+                    if (wv.tag != htmlContent) {
+                        wv.tag = htmlContent
+                        wv.loadDataWithBaseURL(
+                            "https://appassets.androidplatform.net/ft/",
+                            htmlContent,
+                            "text/html",
+                            "utf-8",
+                            null
+                        )
+                    }
                 }
             )
 
             if (node.edges.isNotEmpty()) {
                 HorizontalDivider()
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState())
+                        .background(Color(0xFFF8FAFC))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     node.edges.forEach { edge ->
-                        Button(
-                            onClick = { onEdgeClick(edge) },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(edge.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        when (edge.resolveStatus) {
+                            "terminal" -> {
+                                Button(
+                                    onClick = { onEdgeClick(edge) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = ButtonDefaults.buttonColors(containerColor = SaabGreen),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+                                ) {
+                                    Text(
+                                        edge.label,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+
+                            "ok" -> {
+                                Button(
+                                    onClick = { onEdgeClick(edge) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = ButtonDefaults.buttonColors(containerColor = SaabBlue),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+                                ) {
+                                    Text(
+                                        edge.label,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+
+                            else -> {
+                                OutlinedButton(
+                                    onClick = { onEdgeClick(edge) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+                                ) {
+                                    Text(
+                                        edge.label,
+                                        color = Color(0xFF64748B),
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -857,19 +1574,25 @@ private fun FaultTraceScreen(
     }
 }
 
-private fun buildFtHtml(node: FtNodeDetail): String {
-    val bodyEsc = node.bodyText
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace("\n", "<br>")
-    val qEsc = node.question
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace("\n", "<br>")
+private fun escapeHtml(raw: String): String = raw
+    .replace("&", "&amp;")
+    .replace("<", "&lt;")
+    .replace(">", "&gt;")
+    .replace(""", "&quot;")
+    .replace("\n", "<br>")
+
+private fun buildFtHtml(node: FtNodeDetail, imageScalePercent: Int): String {
+    val imgPct = imageScalePercent.coerceIn(25, 100)
+    val maxVhCss = if (imgPct < 100) {
+        "max-height:${(imgPct * 0.85f).toInt()}vh;object-fit:contain;"
+    } else {
+        ""
+    }
+    val bodyEsc = escapeHtml(node.bodyText)
+    val qEsc = escapeHtml(node.question)
     val imgs = node.assets.joinToString("\n") { key ->
-        """<div style="margin:12px 0;text-align:center;"><img src="https://appassets.androidplatform.net/ft/$key" style="max-width:100%;height:auto;border:1px solid #e2e8f0;border-radius:6px;"/></div>"""
+        val safeKey = escapeHtml(key)
+        """<div class="ft-img"><img src="https://appassets.androidplatform.net/ft/$safeKey"/></div>"""
     }
     return """
         <!DOCTYPE html>
@@ -878,8 +1601,10 @@ private fun buildFtHtml(node: FtNodeDetail): String {
           <meta charset="utf-8">
           <meta name="viewport" content="width=device-width,initial-scale=1">
           <style>
-            body { font-family: sans-serif; font-size: 15px; line-height: 1.45; color: #1e293b; padding: 12px; margin: 0; }
-            .q { margin-top: 16px; padding: 10px 12px; background: #eff6ff; border-left: 4px solid #1e3a5f; font-weight: 600; }
+            body { font-family: sans-serif; font-size: 15px; line-height: 1.5; color: #1e293b; padding: 12px; margin: 0; }
+            .q { margin-top: 16px; padding: 12px; background: #eff6ff; border-left: 4px solid #1e3a5f; font-weight: 600; }
+            .ft-img { margin: 12px 0; text-align: center; }
+            .ft-img img { max-width: ${imgPct}%; height: auto; ${maxVhCss} border: 1px solid #e2e8f0; border-radius: 6px; }
           </style>
         </head>
         <body>
@@ -900,11 +1625,42 @@ private fun applyLangToWebView(webView: WebView?, lang: String) {
     )
 }
 
+private fun applyDisplaySettingsToWebView(
+    webView: WebView?,
+    textScalePercent: Int,
+    imageScalePercent: Int,
+    fitToScreen: Boolean
+) {
+    val wv = webView ?: return
+    wv.settings.textZoom = textScalePercent.coerceIn(70, 220)
+    val imgPct = imageScalePercent.coerceIn(25, 100)
+    val maxVhCss = if (imgPct < 100) {
+        "max-height:${(imgPct * 0.85f).toInt()}vh !important;object-fit:contain !important;"
+    } else {
+        ""
+    }
+    val css = "img{max-width:${imgPct}% !important;height:auto !important;${maxVhCss}}"
+    val viewportJs = if (fitToScreen) {
+        "var vm=document.querySelector('meta[name="viewport"]');" +
+            "if(!vm){vm=document.createElement('meta');vm.name='viewport';vm.setAttribute('data-wis-injected','1');(document.head||document.documentElement).appendChild(vm);vm.content='width=device-width,initial-scale=1.0';}"
+    } else {
+        "var vm=document.querySelector('meta[data-wis-injected="1"]');if(vm){vm.remove();}"
+    }
+    val js = "(function(){$viewportJs" +
+        "var id='wis-display-tuning';var s=document.getElementById(id);" +
+        "if(!s){s=document.createElement('style');s.id=id;(document.head||document.documentElement).appendChild(s);}" +
+        "s.textContent='$css';})();"
+    wv.evaluateJavascript(js, null)
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun WisWebView(
     assetLoader: WebViewAssetLoader,
     currentLanguage: String,
+    textScalePercent: Int,
+    imageScalePercent: Int,
+    fitToScreen: Boolean,
     onWebViewReady: (WebView) -> Unit,
     onCanGoBackChanged: (Boolean) -> Unit,
     onPageTitleChanged: (String?, String?) -> Unit,
@@ -914,6 +1670,9 @@ private fun WisWebView(
 ) {
     var holder by remember { mutableStateOf<WebView?>(null) }
     val langRef = rememberUpdatedState(currentLanguage)
+    val textScaleRef = rememberUpdatedState(textScalePercent)
+    val imgScaleRef = rememberUpdatedState(imageScalePercent)
+    val fitRef = rememberUpdatedState(fitToScreen)
 
     DisposableEffect(Unit) {
         onDispose {
@@ -936,7 +1695,8 @@ private fun WisWebView(
                 settings.displayZoomControls = false
                 settings.supportZoom()
                 settings.useWideViewPort = true
-                settings.loadWithOverviewMode = true
+                settings.loadWithOverviewMode = !fitRef.value
+                settings.textZoom = textScaleRef.value.coerceIn(70, 220)
 
                 webViewClient = object : WebViewClient() {
                     override fun shouldInterceptRequest(
@@ -982,6 +1742,12 @@ private fun WisWebView(
 
                     override fun onPageFinished(view: WebView, url: String?) {
                         applyLangToWebView(view, langRef.value)
+                        applyDisplaySettingsToWebView(
+                            view,
+                            textScaleRef.value,
+                            imgScaleRef.value,
+                            fitRef.value
+                        )
                         onCanGoBackChanged(view.canGoBack())
                         onPageTitleChanged(url, view.title)
                     }

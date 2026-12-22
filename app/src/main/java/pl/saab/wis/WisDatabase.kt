@@ -75,8 +75,8 @@ class WisDatabase private constructor(
                         parentId = c.getLong(1),
                         kind = c.getString(2),
                         code = if (c.isNull(3)) null else c.getString(3),
-                        title = c.getString(4) ?: "",
-                        titlePl = c.getString(5) ?: "",
+                        title = TextSanitizer.fixMojibake(c.getString(4) ?: ""),
+                        titlePl = TextSanitizer.fixMojibake(c.getString(5) ?: ""),
                         docFile = if (c.isNull(6)) null else c.getString(6),
                         docCount = c.getInt(7)
                     )
@@ -100,7 +100,12 @@ class WisDatabase private constructor(
             """.trimIndent(),
             arrayOf(year, clean)
         ).use { c ->
-            if (c.moveToFirst()) (c.getString(0) ?: "") to (c.getString(1) ?: "") else null
+            if (c.moveToFirst()) {
+                TextSanitizer.fixMojibake(c.getString(0) ?: "") to
+                    TextSanitizer.fixMojibake(c.getString(1) ?: "")
+            } else {
+                null
+            }
         }
         if (byYear != null) return byYear
 
@@ -114,7 +119,12 @@ class WisDatabase private constructor(
             """.trimIndent(),
             arrayOf(clean)
         ).use { c ->
-            if (c.moveToFirst()) (c.getString(0) ?: "") to (c.getString(1) ?: "") else null
+            if (c.moveToFirst()) {
+                TextSanitizer.fixMojibake(c.getString(0) ?: "") to
+                    TextSanitizer.fixMojibake(c.getString(1) ?: "")
+            } else {
+                null
+            }
         }
     }
 
@@ -212,10 +222,10 @@ class WisDatabase private constructor(
                 val df = c.getString(0)
                 merged[df] = SearchHit(
                     docFile = df,
-                    title = c.getString(1) ?: "",
-                    crumb = c.getString(2) ?: "",
-                    titlePl = c.getString(3) ?: "",
-                    crumbPl = c.getString(4) ?: ""
+                    title = TextSanitizer.fixMojibake(c.getString(1) ?: ""),
+                    crumb = TextSanitizer.fixMojibake(c.getString(2) ?: ""),
+                    titlePl = TextSanitizer.fixMojibake(c.getString(3) ?: ""),
+                    crumbPl = TextSanitizer.fixMojibake(c.getString(4) ?: "")
                 )
             }
         }
@@ -241,10 +251,10 @@ class WisDatabase private constructor(
                         if (!merged.containsKey(df)) {
                             merged[df] = SearchHit(
                                 docFile = df,
-                                title = c.getString(1) ?: "",
-                                crumb = c.getString(2) ?: "",
-                                titlePl = c.getString(3) ?: "",
-                                crumbPl = c.getString(4) ?: ""
+                                title = TextSanitizer.fixMojibake(c.getString(1) ?: ""),
+                                crumb = TextSanitizer.fixMojibake(c.getString(2) ?: ""),
+                                titlePl = TextSanitizer.fixMojibake(c.getString(3) ?: ""),
+                                crumbPl = TextSanitizer.fixMojibake(c.getString(4) ?: "")
                             )
                         }
                     }

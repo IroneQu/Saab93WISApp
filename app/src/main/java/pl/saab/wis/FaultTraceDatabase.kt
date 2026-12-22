@@ -20,6 +20,71 @@ class FaultTraceDatabase private constructor(private val db: SQLiteDatabase) : C
         }
     }
 
+    fun getEcmGroups(year: Int?): List<FtEcmGroup> {
+        val sql = if (year != null) {
+            """
+            SELECT ecm_name, COUNT(*)
+            FROM dtc_index
+            WHERE model_year = ?
+            GROUP BY ecm_name
+            ORDER BY UPPER(ecm_name), ecm_name
+            """.trimIndent()
+        } else {
+            """
+            SELECT ecm_name, COUNT(*)
+            FROM dtc_index
+            GROUP BY ecm_name
+            ORDER BY UPPER(ecm_name), ecm_name
+            """.trimIndent()
+        }
+        val args = if (year != null) arrayOf(year.toString()) else emptyArray()
+        val out = mutableListOf<FtEcmGroup>()
+        db.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) {
+                val name = (c.getString(0) ?: "").trim()
+                if (name.isNotEmpty()) {
+                    out.add(FtEcmGroup(ecmName = name, count = c.getInt(1)))
+                }
+            }
+        }
+        return out
+    }
+
+    fun getDtcByEcm(year: Int?, ecmName: String, lang: String): List<FtDtcHit> {
+        val sympExpr = if (lang == "pl") {
+            "COALESCE(NULLIF(sympdesc_pl, ''), sympdesc_en, '')"
+        } else {
+            "COALESCE(sympdesc_en, '')"
+        }
+        val where = if (year != null) "ecm_name = ? AND model_year = ?" else "ecm_name = ?"
+        val args = if (year != null) arrayOf(ecmName, year.toString()) else arrayOf(ecmName)
+        val out = mutableListOf<FtDtcHit>()
+        db.rawQuery(
+            """
+            SELECT model_year, ecm_name, dtc_raw, $sympExpr, step_zip, entry_id, resolve_status
+            FROM dtc_index
+            WHERE $where
+            ORDER BY dtc_norm, dtc_raw, model_year
+            """.trimIndent(),
+            args
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    FtDtcHit(
+                        modelYear = c.getInt(0),
+                        ecmName = c.getString(1) ?: "",
+                        dtcRaw = TextSanitizer.fixMojibake(c.getString(2) ?: ""),
+                        symptom = TextSanitizer.fixMojibake(c.getString(3) ?: ""),
+                        stepZip = c.getString(4) ?: "",
+                        entryId = c.getString(5) ?: "",
+                        resolveStatus = c.getString(6) ?: "missing"
+                    )
+                )
+            }
+        }
+        return out
+    }
+
     fun searchDtc(
         year: Int?,
         rawQuery: String,
@@ -59,8 +124,8 @@ class FaultTraceDatabase private constructor(private val db: SQLiteDatabase) : C
                     FtDtcHit(
                         modelYear = c.getInt(0),
                         ecmName = c.getString(1) ?: "",
-                        dtcRaw = c.getString(2) ?: "",
-                        symptom = c.getString(3) ?: "",
+                        dtcRaw = TextSanitizer.fixMojibake(c.getString(2) ?: ""),
+                        symptom = TextSanitizer.fixMojibake(c.getString(3) ?: ""),
                         stepZip = c.getString(4) ?: "",
                         entryId = c.getString(5) ?: "",
                         resolveStatus = c.getString(6) ?: "missing"
@@ -96,10 +161,10 @@ class FaultTraceDatabase private constructor(private val db: SQLiteDatabase) : C
         ).use { c ->
             if (c.moveToFirst()) {
                 arrayOf(
-                    c.getString(0) ?: "",
-                    c.getString(1) ?: "",
-                    c.getString(2) ?: "",
-                    c.getString(3) ?: ""
+                    TextSanitizer.fixMojibake(c.getString(0) ?: ""),
+                    TextSanitizer.fixMojibake(c.getString(1) ?: ""),
+                    TextSanitizer.fixMojibake(c.getString(2) ?: ""),
+                    TextSanitizer.fixMojibake(c.getString(3) ?: "")
                 )
             } else {
                 null
@@ -107,6 +172,7 @@ class FaultTraceDatabase private constructor(private val db: SQLiteDatabase) : C
         } ?: return null
 
         val labelExpr = if (lang == "pl") "COALESCE(NULLIF(label_pl, ''), label_en, '')" else "COALESCE(label_en, '')"
+        val nextFallback = if (lang == "pl") "Dalej" else "Next"
         val edges = mutableListOf<FtEdge>()
         db.rawQuery(
             """
@@ -118,11 +184,11 @@ class FaultTraceDatabase private constructor(private val db: SQLiteDatabase) : C
             arrayOf(stepZip, nodeId)
         ).use { c ->
             while (c.moveToNext()) {
-                val rawLbl = (c.getString(0) ?: "").trim()
+                val rawLbl = TextSanitizer.fixMojibake(c.getString(0) ?: "").trim()
                 val status = c.getString(4) ?: "missing"
                 edges.add(
                     FtEdge(
-                        label = rawLbl.ifEmpty { if (status == "terminal") "OK" else "Dalej" },
+                        label = rawLbl.ifEmpty { if (status == "terminal") "OK" else nextFallback },
                         cmd = c.getString(1) ?: "",
                         toStep = c.getString(2) ?: "",
                         toNode = c.getString(3) ?: "",

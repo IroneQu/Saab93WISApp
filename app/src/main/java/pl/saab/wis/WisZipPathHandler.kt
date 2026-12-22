@@ -3,6 +3,7 @@ package pl.saab.wis
 import android.webkit.WebResourceResponse
 import androidx.webkit.WebViewAssetLoader
 import java.io.ByteArrayInputStream
+import java.io.InputStream
 import java.util.Locale
 import java.util.zip.ZipFile
 
@@ -18,11 +19,30 @@ class WisZipPathHandler(
         val zip = zipProvider() ?: return notFound()
         return try {
             val entry = zip.getEntry(clean) ?: return notFound()
-            val stream = zip.getInputStream(entry)
+            val rawStream = zip.getInputStream(entry)
             val (mime, enc) = mimeFor(clean)
-            WebResourceResponse(mime, enc, stream)
+            val finalStream: InputStream = if (mime == "text/html") {
+                fixHtmlIfNeeded(rawStream)
+            } else {
+                rawStream
+            }
+            WebResourceResponse(mime, enc, finalStream)
         } catch (_: Exception) {
             notFound()
+        }
+    }
+
+    private fun fixHtmlIfNeeded(stream: InputStream): InputStream {
+        val bytes = stream.use { it.readBytes() }
+        if (!TextSanitizer.hasMojibakeSignature(bytes)) {
+            return ByteArrayInputStream(bytes)
+        }
+        val text = bytes.toString(Charsets.UTF_8)
+        val fixed = TextSanitizer.fixMojibake(text)
+        return if (fixed === text) {
+            ByteArrayInputStream(bytes)
+        } else {
+            ByteArrayInputStream(fixed.toByteArray(Charsets.UTF_8))
         }
     }
 
