@@ -20,4 +20,3 @@ Aplikacja przechowuje dane każdego modelu oddzielnie. Dla wybranego profilu imp
 | Saab 9-5 NG | 9-5 NG   | `95ng`                    | `wis95ng.db`, `wis95ng_assets.zip`, `wis95ng_ft.db` |
 | Saab 900    | 900      | `900`                     | `wis900.db`, `wis900_assets.zip`, `wis900_ft.db`    |
 
-Starsze pliki (`wis.db`, `wis_assets.zip`, `wis_ft.db`) oraz klucze preferencji (`selected_year`, `bookmarks`) są automatycznie mapowane na profil **9-3 NG (`93ng`)**.
