@@ -15,12 +15,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import java.util.zip.ZipFile
 
 class WisViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         private const val PREFS_NAME = "saab_wis_prefs"
+        private const val KEY_PROFILE = "active_profile"
         private const val KEY_YEAR = "selected_year"
         private const val KEY_BOOKMARKS = "bookmarks"
         private const val KEY_LANG = "lang"
@@ -31,18 +33,29 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
         const val ASSET_HOST_PREFIX = "https://appassets.androidplatform.net/wis/docs/"
     }
 
+    private fun yearKey(p: SaabProfile) = "selected_year_${p.id}"
+    private fun bookmarksKey(p: SaabProfile) = "bookmarks_${p.id}"
+
     private val storage = WisStorage(application)
     private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val childrenCache = mutableMapOf<Long, List<TreeNode>>()
     private var searchJob: Job? = null
     private var ftSearchJob: Job? = null
     private var loadSeq = 0
+    private var dataVersion = 0L
+    private var importSeq = 0L
+    private var ftTreeSeq = 0L
+    private var ftNavSeq = 0L
+    private var treeRenderSeq = 0L
 
     var ui by mutableStateOf(WisUiState())
         private set
 
     init {
-        val savedBookmarks = loadBookmarks()
+        storage.migrateLegacyAndCleanup()
+        val profile = SaabProfile.fromId(prefs.getString(KEY_PROFILE, SaabProfile.S93NG.id))
+        storage.switchProfile(profile)
+        val savedBookmarks = loadBookmarks(profile)
         val savedLang = prefs.getString(KEY_LANG, "en") ?: "en"
         val savedTextScale = prefs.getInt(KEY_TEXT_SCALE, 100).coerceIn(70, 200)
         val savedImgScale = prefs.getInt(KEY_IMG_SCALE, 70).coerceIn(25, 100)
@@ -50,6 +63,7 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
         val savedFit = prefs.getBoolean(KEY_FIT_SCREEN, true)
         ui = ui.copy(
             isInitializing = true,
+            activeProfile = profile,
             bookmarks = savedBookmarks,
             language = savedLang,
             textScalePercent = savedTextScale,
@@ -63,14 +77,64 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
     fun zipFile(): ZipFile? = storage.zipFile
     fun ftDatabase(): FaultTraceDatabase? = storage.ftDatabase
 
+    fun switchProfile(profile: SaabProfile) {
+        if (ui.isImporting) return
+        if (profile == ui.activeProfile && ui.setup.isReady) {
+            ui = ui.copy(showSetupOverlay = false)
+            return
+        }
+        dataVersion += 1
+        ftTreeSeq += 1
+        ftNavSeq += 1
+        treeRenderSeq += 1
+        searchJob?.cancel()
+        ftSearchJob?.cancel()
+        prefs.edit().putString(KEY_PROFILE, profile.id).apply()
+        childrenCache.clear()
+
+        val statuses = storage.getAllStatuses()
+        val targetReady = statuses[profile]?.isReady == true
+        ui = ui.copy(
+            isInitializing = true,
+            activeProfile = profile,
+            profileStatuses = statuses,
+            showSetupOverlay = !targetReady,
+            importError = null,
+            searchQuery = "",
+            searchResults = emptyList(),
+            isSearching = false,
+            bookmarks = loadBookmarks(profile),
+            currentDocFile = null,
+            currentDocTitle = null,
+            currentDocTitlePl = null,
+            docLoadToken = null,
+            showFaultTrace = false,
+            ftQuery = "",
+            ftResults = emptyList(),
+            ftIsSearching = false,
+            ftEcmGroups = emptyList(),
+            ftExpandedEcms = emptySet(),
+            ftDtcByEcm = emptyMap(),
+            ftCurrentNode = null,
+            ftBackStack = emptyList(),
+            ftError = null
+        )
+        storage.switchProfile(profile)
+        refreshDataState()
+    }
+
     private fun refreshDataState() {
+        val ver = ++dataVersion
+        val profile = ui.activeProfile
+        val ftAllYearsSnapshot = ui.ftAllYears
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) {
-                val st = storage.getStatus()
+                val allStatuses = storage.getAllStatuses()
+                val st = allStatuses[profile] ?: storage.getStatus(profile)
                 val ready = storage.openAllIfAvailable()
                 val db = if (ready) storage.database else null
                 val years = db?.getYears().orEmpty()
-                val savedYear = prefs.getString(KEY_YEAR, null)
+                val savedYear = loadSelectedYear(profile)
                 val activeYear = when {
                     savedYear != null && savedYear in years -> savedYear
                     years.isNotEmpty() -> years.first()
@@ -82,23 +146,26 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
                     emptyList()
                 }
                 val ftDb = storage.ftDatabase
-                val ftYearInt = if (ui.ftAllYears) null else activeYear.toIntOrNull()
+                val ftYearInt = if (ftAllYearsSnapshot) null else activeYear.toIntOrNull()
                 val ftGroups = if (ftDb != null && st.hasFtDb) {
                     ftDb.getEcmGroups(ftYearInt)
                 } else {
                     emptyList()
                 }
-                LoadedInitial(st, years, activeYear, roots, ftGroups)
+                LoadedInitial(allStatuses, st, years, activeYear, roots, ftGroups)
             }
+            if (ver != dataVersion) return@launch
             childrenCache.clear()
             if (loaded.activeYear.isNotEmpty()) {
                 childrenCache[0L] = loaded.roots
             }
             val rows = withContext(Dispatchers.Default) {
-                buildVisibleRows(loaded.roots, emptySet(), childrenCache)
+                buildVisibleRows(loaded.roots, emptySet(), childrenCache.toMap())
             }
+            if (ver != dataVersion) return@launch
             ui = ui.copy(
                 isInitializing = false,
+                profileStatuses = loaded.allStatuses,
                 setup = loaded.status,
                 years = loaded.years,
                 selectedYear = loaded.activeYear,
@@ -117,6 +184,7 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private data class LoadedInitial(
+        val allStatuses: Map<SaabProfile, SetupStatus>,
         val status: SetupStatus,
         val years: List<String>,
         val activeYear: String,
@@ -124,15 +192,20 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
         val ftGroups: List<FtEcmGroup>
     )
 
-    fun importFile(uri: Uri, targetName: String) {
+    fun importFile(uri: Uri, slot: WisFileSlot) {
         if (ui.isImporting) return
+        val profile = ui.activeProfile
+        val fileName = profile.fileName(slot)
         val isPl = ui.language == "pl"
-        val label = when (targetName) {
-            WisStorage.DB_NAME -> if (isPl) "Kopiowanie wis.db..." else "Copying wis.db..."
-            WisStorage.ZIP_NAME -> if (isPl) "Kopiowanie wis_assets.zip..." else "Copying wis_assets.zip..."
-            else -> if (isPl) "Kopiowanie wis_ft.db..." else "Copying wis_ft.db..."
+        val myImportSeq = ++importSeq
+        dataVersion += 1
+        treeRenderSeq += 1
+        val label = if (isPl) "Kopiowanie $fileName..." else "Copying $fileName..."
+
+        if (slot == WisFileSlot.DB) {
+            searchJob?.cancel()
         }
-        if (targetName == WisStorage.ZIP_NAME) {
+        if (slot == WisFileSlot.ZIP || slot == WisFileSlot.DB) {
             ui = ui.copy(
                 docLoadToken = null,
                 currentDocFile = null,
@@ -140,7 +213,10 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
                 currentDocTitlePl = null
             )
         }
-        if (targetName == WisStorage.FT_DB_NAME) {
+        if (slot == WisFileSlot.FT_DB) {
+            ftSearchJob?.cancel()
+            ftNavSeq += 1
+            ftTreeSeq += 1
             ui = ui.copy(
                 ftCurrentNode = null,
                 ftBackStack = emptyList(),
@@ -154,8 +230,21 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             try {
+                val pickedName = withContext(Dispatchers.IO) { storage.queryDisplayName(uri) }
+                if (pickedName != null) {
+                    val lowerPicked = pickedName.lowercase(Locale.ROOT)
+                    val otherModel = SaabProfile.entries.firstOrNull {
+                        it != profile && lowerPicked.contains("wis${it.id}")
+                    }
+                    if (otherModel != null) {
+                        throw IllegalArgumentException(
+                            if (isPl) "Wybrany plik ($pickedName) wygląda na dane modelu ${otherModel.shortLabel}, a aktywny profil to ${profile.shortLabel}."
+                            else "Selected file ($pickedName) appears to belong to ${otherModel.shortLabel}, while active profile is ${profile.shortLabel}."
+                        )
+                    }
+                }
                 withContext(Dispatchers.IO) {
-                    storage.copyAndValidate(uri, targetName) { copied, total ->
+                    storage.copyAndValidate(uri, profile, slot) { copied, total ->
                         val p = if (total > 0) (copied.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
                         val mb = copied / (1024 * 1024)
                         val info = if (total > 0) {
@@ -163,20 +252,26 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
                         } else {
                             "$label ($mb MB)"
                         }
-                        viewModelScope.launch(Dispatchers.Main) {
-                            ui = ui.copy(importLabel = info, importProgress = p)
+                        viewModelScope.launch(Dispatchers.Main.immediate) {
+                            if (ui.isImporting && importSeq == myImportSeq) {
+                                ui = ui.copy(importLabel = info, importProgress = p)
+                            }
                         }
                     }
                 }
-                ui = ui.copy(isImporting = false, importLabel = "", importProgress = null, importError = null)
-                refreshDataState()
+                if (importSeq == myImportSeq) {
+                    ui = ui.copy(isImporting = false, importLabel = "", importProgress = null, importError = null)
+                    refreshDataState()
+                }
             } catch (e: Exception) {
-                ui = ui.copy(
-                    isImporting = false,
-                    importLabel = "",
-                    importProgress = null,
-                    importError = e.message ?: if (isPl) "Błąd importu pliku." else "File import error."
-                )
+                if (importSeq == myImportSeq) {
+                    ui = ui.copy(
+                        isImporting = false,
+                        importLabel = "",
+                        importProgress = null,
+                        importError = e.message ?: if (isPl) "Błąd importu pliku." else "File import error."
+                    )
+                }
             }
         }
     }
@@ -239,14 +334,18 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun reloadFtForCurrentLanguage(lang: String) {
         val ftDb = storage.ftDatabase ?: return
+        val ver = dataVersion
 
         val curFt = ui.ftCurrentNode
         if (curFt != null) {
+            val navSeq = ftNavSeq
             viewModelScope.launch {
                 val reloaded = withContext(Dispatchers.IO) {
                     ftDb.getNode(curFt.stepZip, curFt.nodeId, lang)
                 }
-                if (reloaded != null &&
+                if (ver == dataVersion &&
+                    navSeq == ftNavSeq &&
+                    reloaded != null &&
                     ui.language == lang &&
                     ui.ftCurrentNode?.stepZip == curFt.stepZip &&
                     ui.ftCurrentNode?.nodeId == curFt.nodeId
@@ -266,12 +365,20 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
 
         val expanded = ui.ftExpandedEcms.toList()
         val yr = if (ui.ftAllYears) null else ui.selectedYear.toIntOrNull()
+        val snapshotAllYears = ui.ftAllYears
+        val snapshotYear = ui.selectedYear
         if (expanded.isNotEmpty()) {
+            val treeSeq = ftTreeSeq
             viewModelScope.launch {
                 val reloadedMap = withContext(Dispatchers.IO) {
                     expanded.associateWith { ecm -> ftDb.getDtcByEcm(yr, ecm, lang) }
                 }
-                if (ui.language == lang) {
+                if (ver == dataVersion &&
+                    treeSeq == ftTreeSeq &&
+                    ui.language == lang &&
+                    ui.ftAllYears == snapshotAllYears &&
+                    ui.selectedYear == snapshotYear
+                ) {
                     ui = ui.copy(ftDtcByEcm = reloadedMap)
                 }
             }
@@ -282,7 +389,13 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectYear(year: String) {
         if (year == ui.selectedYear) return
-        prefs.edit().putString(KEY_YEAR, year).apply()
+        val ver = ++dataVersion
+        treeRenderSeq += 1
+        searchJob?.cancel()
+        if (!ui.ftAllYears) {
+            ftSearchJob?.cancel()
+        }
+        prefs.edit().putString(yearKey(ui.activeProfile), year).apply()
         val db = storage.database ?: return
         viewModelScope.launch {
             val (roots, rows) = withContext(Dispatchers.IO) {
@@ -290,6 +403,7 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
                 val cacheSnapshot = mapOf(0L to r)
                 r to buildVisibleRows(r, emptySet(), cacheSnapshot)
             }
+            if (ver != dataVersion) return@launch
             childrenCache.clear()
             childrenCache[0L] = roots
             ui = ui.copy(
@@ -315,64 +429,81 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleNode(node: TreeNode) {
         if (node.kind == "doc") return
-        val expanded = ui.expandedIds.toMutableSet()
-        if (!expanded.add(node.id)) {
-            expanded.remove(node.id)
-            val roots = childrenCache[0L].orEmpty()
-            val snapshot = childrenCache.toMap()
-            viewModelScope.launch {
-                val rows = withContext(Dispatchers.Default) {
-                    buildVisibleRows(roots, expanded, snapshot)
-                }
-                ui = ui.copy(expandedIds = expanded, visibleRows = rows)
-            }
-            return
-        }
-
-        val cached = childrenCache[node.id]
-        if (cached != null) {
-            val roots = childrenCache[0L].orEmpty()
-            val snapshot = childrenCache.toMap()
-            viewModelScope.launch {
-                val rows = withContext(Dispatchers.Default) {
-                    buildVisibleRows(roots, expanded, snapshot)
-                }
-                ui = ui.copy(expandedIds = expanded, visibleRows = rows)
-            }
-            return
-        }
-
-        val db = storage.database ?: return
+        val ver = dataVersion
         val yr = ui.selectedYear
         val roots = childrenCache[0L].orEmpty()
+
+        // Zwinięcie lub rozwinięcie z cache — od razu aktualizujemy expandedIds na Main
+        if (node.id in ui.expandedIds) {
+            val nextExpanded = ui.expandedIds - node.id
+            val renderSeq = ++treeRenderSeq
+            val snapshot = childrenCache.toMap()
+            ui = ui.copy(expandedIds = nextExpanded)
+            viewModelScope.launch {
+                val rows = withContext(Dispatchers.Default) {
+                    buildVisibleRows(roots, nextExpanded, snapshot)
+                }
+                if (ver == dataVersion && renderSeq == treeRenderSeq && ui.selectedYear == yr) {
+                    ui = ui.copy(visibleRows = rows)
+                }
+            }
+            return
+        }
+
+        if (node.id in childrenCache) {
+            val nextExpanded = ui.expandedIds + node.id
+            val renderSeq = ++treeRenderSeq
+            val snapshot = childrenCache.toMap()
+            ui = ui.copy(expandedIds = nextExpanded)
+            viewModelScope.launch {
+                val rows = withContext(Dispatchers.Default) {
+                    buildVisibleRows(roots, nextExpanded, snapshot)
+                }
+                if (ver == dataVersion && renderSeq == treeRenderSeq && ui.selectedYear == yr) {
+                    ui = ui.copy(visibleRows = rows)
+                }
+            }
+            return
+        }
+
+        // Brak w cache: NIE mutujemy expandedIds przed withContext(Dispatchers.IO)
+        val db = storage.database ?: return
         viewModelScope.launch {
             val children = withContext(Dispatchers.IO) { db.getChildren(yr, node.id) }
-            if (ui.selectedYear != yr) return@launch
+            if (ver != dataVersion || ui.selectedYear != yr) return@launch
             childrenCache[node.id] = children
+            val nextExpanded = ui.expandedIds + node.id
+            val renderSeq = ++treeRenderSeq
             val snapshot = childrenCache.toMap()
+            ui = ui.copy(expandedIds = nextExpanded)
             val rows = withContext(Dispatchers.Default) {
-                buildVisibleRows(roots, expanded, snapshot)
+                buildVisibleRows(roots, nextExpanded, snapshot)
             }
-            ui = ui.copy(expandedIds = expanded, visibleRows = rows)
+            if (ver == dataVersion && renderSeq == treeRenderSeq && ui.selectedYear == yr) {
+                ui = ui.copy(visibleRows = rows)
+            }
         }
     }
 
     fun collapseAll() {
+        val ver = dataVersion
+        val yr = ui.selectedYear
+        val renderSeq = ++treeRenderSeq
         val roots = childrenCache[0L].orEmpty()
+        ui = ui.copy(expandedIds = emptySet(), highlightNodeId = null)
         viewModelScope.launch {
             val rows = withContext(Dispatchers.Default) {
                 buildVisibleRows(roots, emptySet(), emptyMap())
             }
-            ui = ui.copy(
-                expandedIds = emptySet(),
-                visibleRows = rows,
-                highlightNodeId = null
-            )
+            if (ver == dataVersion && renderSeq == treeRenderSeq && ui.selectedYear == yr) {
+                ui = ui.copy(visibleRows = rows)
+            }
         }
     }
 
     fun expandTopLevel() {
         val db = storage.database ?: return
+        val ver = dataVersion
         val yr = ui.selectedYear
         val roots = childrenCache[0L].orEmpty()
         if (roots.isEmpty()) return
@@ -386,14 +517,18 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 emptyMap()
             }
-            if (ui.selectedYear != yr) return@launch
+            if (ver != dataVersion || ui.selectedYear != yr) return@launch
             childrenCache.putAll(loaded)
             val nextExpanded = ui.expandedIds + branchRoots.map { it.id }
+            val renderSeq = ++treeRenderSeq
             val snapshot = childrenCache.toMap()
+            ui = ui.copy(expandedIds = nextExpanded)
             val rows = withContext(Dispatchers.Default) {
                 buildVisibleRows(roots, nextExpanded, snapshot)
             }
-            ui = ui.copy(expandedIds = nextExpanded, visibleRows = rows)
+            if (ver == dataVersion && renderSeq == treeRenderSeq && ui.selectedYear == yr) {
+                ui = ui.copy(visibleRows = rows)
+            }
         }
     }
 
@@ -429,11 +564,12 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun runSearch(query: String, year: String, fullText: Boolean) {
         val db = storage.database ?: return
+        val ver = dataVersion
         ui = ui.copy(isSearching = true)
         val hits = withContext(Dispatchers.IO) {
             db.search(year, query, fullText, limit = 150)
         }
-        if (ui.searchQuery == query && ui.selectedYear == year) {
+        if (ver == dataVersion && ui.searchQuery == query && ui.selectedYear == year && ui.searchFullText == fullText) {
             ui = ui.copy(searchResults = hits, isSearching = false)
         }
     }
@@ -448,8 +584,9 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
         if (yearOverride != null && yearOverride != ui.selectedYear && yearOverride in ui.years) {
             selectYear(yearOverride)
         }
+        val ver = dataVersion
         val parts = docFile.split("#", limit = 2)
-        val base = parts[0].lowercase()
+        val base = parts[0].lowercase(Locale.ROOT)
         val frag = if (parts.size > 1) "#${parts[1]}" else ""
         val url = "$ASSET_HOST_PREFIX$base?y=$yr$frag"
         loadSeq += 1
@@ -465,7 +602,7 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
             val db = storage.database ?: return
             viewModelScope.launch {
                 val pair = withContext(Dispatchers.IO) { db.getDocTitles(yr, base) }
-                if (pair != null && ui.currentDocFile == base) {
+                if (pair != null && ver == dataVersion && seq == loadSeq && ui.currentDocFile == base) {
                     val (en, pl) = pair
                     ui = ui.copy(
                         currentDocTitle = en.ifBlank { ui.currentDocTitle },
@@ -478,7 +615,7 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateTitleFromWebView(url: String?, webTitle: String?) {
         if (url != null && url.contains("/wis/docs/")) {
-            val file = url.substringAfter("/wis/docs/").substringBefore("?").substringBefore("#").lowercase()
+            val file = url.substringAfter("/wis/docs/").substringBefore("?").substringBefore("#").lowercase(Locale.ROOT)
             val cleanTitle = webTitle?.takeIf { it.isNotBlank() && !it.startsWith("http") }
                 ?.let { TextSanitizer.fixMojibake(it) }
             if (file.endsWith(".html") || file.endsWith(".htm")) {
@@ -488,6 +625,7 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     return
                 }
+                val ver = dataVersion
                 val yr = ui.selectedYear
                 ui = ui.copy(
                     currentDocFile = file,
@@ -497,7 +635,7 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
                 val db = storage.database ?: return
                 viewModelScope.launch {
                     val pair = withContext(Dispatchers.IO) { db.getDocTitles(yr, file) }
-                    if (pair != null && ui.currentDocFile == file) {
+                    if (pair != null && ver == dataVersion && ui.currentDocFile == file) {
                         val (en, pl) = pair
                         ui = ui.copy(
                             currentDocTitle = en.ifBlank { ui.currentDocTitle },
@@ -511,6 +649,7 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openCategoryFromLink(catCode: String) {
         val db = storage.database ?: return
+        val ver = dataVersion
         val yr = ui.selectedYear
         if (yr.isBlank()) return
         viewModelScope.launch {
@@ -522,15 +661,18 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 chain to loaded
             } ?: return@launch
+            if (ver != dataVersion || ui.selectedYear != yr) return@launch
 
             val (chain, loaded) = result
             childrenCache.putAll(loaded)
             val newExpanded = ui.expandedIds + chain
+            val renderSeq = ++treeRenderSeq
             val roots = childrenCache[0L].orEmpty()
             val snapshot = childrenCache.toMap()
             val rows = withContext(Dispatchers.Default) {
                 buildVisibleRows(roots, newExpanded, snapshot)
             }
+            if (ver != dataVersion || renderSeq != treeRenderSeq || ui.selectedYear != yr) return@launch
             ui = ui.copy(
                 searchQuery = "",
                 searchResults = emptyList(),
@@ -581,6 +723,8 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
         allYearsOverride: Boolean? = null
     ) {
         val ftDb = storage.ftDatabase ?: return
+        val ver = dataVersion
+        val seq = ++ftTreeSeq
         val useAll = allYearsOverride ?: ui.ftAllYears
         val yr = if (useAll) null else (yearOverride ?: ui.selectedYear).toIntOrNull()
         ui = ui.copy(ftIsLoadingTree = true, ftExpandedEcms = emptySet(), ftDtcByEcm = emptyMap())
@@ -588,7 +732,7 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
             val groups = withContext(Dispatchers.IO) {
                 ftDb.getEcmGroups(yr)
             }
-            if ((allYearsOverride == null || ui.ftAllYears == useAll)) {
+            if (ver == dataVersion && seq == ftTreeSeq) {
                 ui = ui.copy(ftEcmGroups = groups, ftIsLoadingTree = false)
             }
         }
@@ -608,6 +752,8 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val ftDb = storage.ftDatabase ?: return
+        val ver = dataVersion
+        val treeSeq = ftTreeSeq
         val yr = if (ui.ftAllYears) null else ui.selectedYear.toIntOrNull()
         val lang = ui.language
         val snapshotAllYears = ui.ftAllYears
@@ -617,7 +763,12 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
             val dtcs = withContext(Dispatchers.IO) {
                 ftDb.getDtcByEcm(yr, ecmName, lang)
             }
-            if (ui.ftAllYears == snapshotAllYears && ui.selectedYear == snapshotYear && ui.language == lang) {
+            if (ver == dataVersion &&
+                treeSeq == ftTreeSeq &&
+                ui.ftAllYears == snapshotAllYears &&
+                ui.selectedYear == snapshotYear &&
+                ui.language == lang
+            ) {
                 ui = ui.copy(ftDtcByEcm = ui.ftDtcByEcm + (ecmName to dtcs))
             }
         }
@@ -631,6 +782,8 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
         val ftDb = storage.ftDatabase ?: return
         val groups = ui.ftEcmGroups
         if (groups.isEmpty()) return
+        val ver = dataVersion
+        val treeSeq = ftTreeSeq
         val yr = if (ui.ftAllYears) null else ui.selectedYear.toIntOrNull()
         val lang = ui.language
         val snapshotAllYears = ui.ftAllYears
@@ -645,7 +798,12 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
             val loaded = withContext(Dispatchers.IO) {
                 missing.associateWith { ecm -> ftDb.getDtcByEcm(yr, ecm, lang) }
             }
-            if (ui.ftAllYears == snapshotAllYears && ui.selectedYear == snapshotYear && ui.language == lang) {
+            if (ver == dataVersion &&
+                treeSeq == ftTreeSeq &&
+                ui.ftAllYears == snapshotAllYears &&
+                ui.selectedYear == snapshotYear &&
+                ui.language == lang
+            ) {
                 ui = ui.copy(
                     ftDtcByEcm = ui.ftDtcByEcm + loaded,
                     ftExpandedEcms = groups.map { it.ecmName }.toSet(),
@@ -671,18 +829,28 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun runFtSearch(query: String, lang: String) {
         val ftDb = storage.ftDatabase ?: return
-        val yr = if (ui.ftAllYears) null else ui.selectedYear.toIntOrNull()
+        val ver = dataVersion
+        val useAll = ui.ftAllYears
+        val yrStr = ui.selectedYear
+        val yr = if (useAll) null else yrStr.toIntOrNull()
         ui = ui.copy(ftIsSearching = true)
         val hits = withContext(Dispatchers.IO) {
             ftDb.searchDtc(yr, query, lang, limit = 100)
         }
-        if (ui.ftQuery == query && ui.language == lang) {
+        if (ver == dataVersion &&
+            ui.ftQuery == query &&
+            ui.language == lang &&
+            ui.ftAllYears == useAll &&
+            ui.selectedYear == yrStr
+        ) {
             ui = ui.copy(ftResults = hits, ftIsSearching = false)
         }
     }
 
     fun startFtEntry(entryId: String) {
         val ftDb = storage.ftDatabase ?: return
+        val ver = dataVersion
+        val seq = ++ftNavSeq
         val lang = ui.language
         val isPl = lang == "pl"
         viewModelScope.launch {
@@ -690,6 +858,7 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
                 val target = ftDb.getEntryTarget(entryId) ?: return@withContext null
                 ftDb.getNode(target.first, target.second, lang)
             }
+            if (ver != dataVersion || seq != ftNavSeq) return@launch
             if (node == null) {
                 ui = ui.copy(
                     ftError = if (isPl) "Procedura niedostępna w danych WIS." else "Procedure unavailable in WIS data."
@@ -702,6 +871,8 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openFtStep(stepZip: String, nodeId: String) {
         val ftDb = storage.ftDatabase ?: return
+        val ver = dataVersion
+        val seq = ++ftNavSeq
         val lang = ui.language
         val isPl = lang == "pl"
         val prev = ui.ftCurrentNode
@@ -709,6 +880,7 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
             val node = withContext(Dispatchers.IO) {
                 ftDb.getNode(stepZip, nodeId, lang)
             }
+            if (ver != dataVersion || seq != ftNavSeq) return@launch
             if (node == null) {
                 ui = ui.copy(
                     ftError = if (isPl) "Krok niedostępny w danych WIS." else "Step unavailable in WIS data."
@@ -733,16 +905,20 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
         val (prevStep, prevNode) = stack.last()
         val nextStack = stack.dropLast(1)
         val ftDb = storage.ftDatabase ?: return
+        val ver = dataVersion
+        val seq = ++ftNavSeq
         val lang = ui.language
         viewModelScope.launch {
             val node = withContext(Dispatchers.IO) {
                 ftDb.getNode(prevStep, prevNode, lang)
             }
+            if (ver != dataVersion || seq != ftNavSeq) return@launch
             ui = ui.copy(ftCurrentNode = node, ftBackStack = nextStack, ftError = null)
         }
     }
 
     fun ftResetToSearch() {
+        ftNavSeq += 1
         ui = ui.copy(ftCurrentNode = null, ftBackStack = emptyList(), ftError = null)
     }
 
@@ -759,7 +935,7 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
         val existing = ui.bookmarks.indexOfFirst { it.docFile == df && it.year == yr }
         val next = ui.bookmarks.toMutableList()
         if (existing >= 0) next.removeAt(existing) else next.add(0, BookmarkEntry(yr, df, title, titlePl))
-        saveBookmarks(next)
+        saveBookmarks(ui.activeProfile, next)
         ui = ui.copy(bookmarks = next)
     }
 
@@ -782,8 +958,16 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
         return out
     }
 
-    private fun loadBookmarks(): List<BookmarkEntry> {
-        val raw = prefs.getString(KEY_BOOKMARKS, null) ?: return emptyList()
+    private fun loadSelectedYear(profile: SaabProfile): String? {
+        val key = yearKey(profile)
+        return prefs.getString(key, null)
+            ?: if (profile == SaabProfile.S93NG) prefs.getString(KEY_YEAR, null) else null
+    }
+
+    private fun loadBookmarks(profile: SaabProfile): List<BookmarkEntry> {
+        val raw = prefs.getString(bookmarksKey(profile), null)
+            ?: (if (profile == SaabProfile.S93NG) prefs.getString(KEY_BOOKMARKS, null) else null)
+            ?: return emptyList()
         return try {
             val arr = JSONArray(raw)
             buildList {
@@ -804,7 +988,7 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun saveBookmarks(list: List<BookmarkEntry>) {
+    private fun saveBookmarks(profile: SaabProfile, list: List<BookmarkEntry>) {
         val arr = JSONArray()
         for (b in list) {
             arr.put(
@@ -815,7 +999,7 @@ class WisViewModel(application: Application) : AndroidViewModel(application) {
                     .put("t_pl", b.titlePl)
             )
         }
-        prefs.edit().putString(KEY_BOOKMARKS, arr.toString()).apply()
+        prefs.edit().putString(bookmarksKey(profile), arr.toString()).apply()
     }
 
     override fun onCleared() {

@@ -133,10 +133,43 @@ data class WisUiState(
     val ftIsLoadingTree: Boolean = false,
     val ftCurrentNode: FtNodeDetail? = null,
     val ftBackStack: List<Pair<String, String>> = emptyList(),
-    val ftError: String? = null
+    val ftError: String? = null,
+    val activeProfile: SaabProfile = SaabProfile.S93NG,
+    val profileStatuses: Map<SaabProfile, SetupStatus> = emptyMap()
 ) {
     fun displayCurrentDocTitle(): String? = when {
         language == "pl" && !currentDocTitlePl.isNullOrBlank() -> currentDocTitlePl
         else -> currentDocTitle
     }
 }
+
+enum class SaabProfile(
+    val id: String,
+    val shortLabel: String,
+    val displayName: String
+) {
+    S92X("92x", "9-2X", "Saab 9-2X WIS"),
+    S93OG("93og", "9-3 OG", "Saab 9-3 OG WIS"),
+    S93NG("93ng", "9-3 NG", "Saab 9-3 NG WIS"),
+    S94X("94x", "9-4X", "Saab 9-4X WIS"),
+    S95OG("95og", "9-5 OG", "Saab 9-5 OG WIS"),
+    S95NG("95ng", "9-5 NG", "Saab 9-5 NG WIS"),
+    S900("900", "900", "Saab 900 WIS");
+
+    val dbName: String get() = "wis${id}.db"
+    val zipName: String get() = "wis${id}_assets.zip"
+    val ftDbName: String get() = "wis${id}_ft.db"
+
+    fun fileName(slot: WisFileSlot): String = when (slot) {
+        WisFileSlot.DB -> dbName
+        WisFileSlot.ZIP -> zipName
+        WisFileSlot.FT_DB -> ftDbName
+    }
+
+    companion object {
+        fun fromId(id: String?): SaabProfile =
+            entries.firstOrNull { it.id == id } ?: S93NG
+    }
+}
+
+enum class WisFileSlot { DB, ZIP, FT_DB }

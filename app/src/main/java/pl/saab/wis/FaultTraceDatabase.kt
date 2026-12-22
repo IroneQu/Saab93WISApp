@@ -93,6 +93,7 @@ class FaultTraceDatabase private constructor(private val db: SQLiteDatabase) : C
     ): List<FtDtcHit> {
         val q = rawQuery.trim().uppercase(Locale.ROOT)
         if (q.isEmpty()) return emptyList()
+        val qPlLower = rawQuery.trim().lowercase(Locale.forLanguageTag("pl-PL"))
         val compact = q.replace("\\s+".toRegex(), "")
         val sympExpr = if (lang == "pl") {
             "COALESCE(NULLIF(sympdesc_pl, ''), sympdesc_en, '')"
@@ -100,8 +101,10 @@ class FaultTraceDatabase private constructor(private val db: SQLiteDatabase) : C
             "COALESCE(sympdesc_en, '')"
         }
 
-        val where = StringBuilder("(dtc_norm LIKE ? OR dtc_base LIKE ? OR UPPER(ecm_name) LIKE ? OR UPPER($sympExpr) LIKE ?)")
-        val args = mutableListOf("%$compact%", "%$compact%", "%$q%", "%$q%")
+        val where = StringBuilder(
+            "(dtc_norm LIKE ? OR dtc_base LIKE ? OR UPPER(ecm_name) LIKE ? OR UPPER($sympExpr) LIKE ? OR $sympExpr LIKE ?)"
+        )
+        val args = mutableListOf("%$compact%", "%$compact%", "%$q%", "%$q%", "%$qPlLower%")
         if (year != null) {
             where.append(" AND model_year = ?")
             args.add(year.toString())

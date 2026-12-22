@@ -5,6 +5,7 @@ import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
@@ -21,6 +22,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,6 +44,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
 import kotlinx.coroutines.launch
 import java.io.ByteArrayInputStream
+import java.util.Locale
 import kotlin.math.roundToInt
 
 private val SaabBlue = Color(0xFF1E3A5F)
@@ -78,14 +81,18 @@ class MainActivity : ComponentActivity() {
 private fun WisApp(vm: WisViewModel) {
     val ui = vm.ui
     when {
-        ui.isInitializing -> LoadingScreen(isPl = ui.language == "pl")
+        ui.isInitializing -> LoadingScreen(
+            displayName = ui.activeProfile.displayName,
+            isPl = ui.language == "pl"
+        )
         !ui.setup.isReady || ui.showSetupOverlay -> {
             SettingsAndSetupScreen(
                 ui = ui,
                 isInitialSetup = !ui.setup.isReady,
-                onPickDb = { vm.importFile(it, WisStorage.DB_NAME) },
-                onPickZip = { vm.importFile(it, WisStorage.ZIP_NAME) },
-                onPickFtDb = { vm.importFile(it, WisStorage.FT_DB_NAME) },
+                onSelectProfile = { vm.switchProfile(it) },
+                onPickDb = { vm.importFile(it, WisFileSlot.DB) },
+                onPickZip = { vm.importFile(it, WisFileSlot.ZIP) },
+                onPickFtDb = { vm.importFile(it, WisFileSlot.FT_DB) },
                 onTextScaleChanged = { vm.updateTextScale(it) },
                 onImageScaleChanged = { vm.updateImageScale(it) },
                 onUiTextScaleChanged = { vm.updateUiTextScale(it) },
@@ -101,7 +108,7 @@ private fun WisApp(vm: WisViewModel) {
 }
 
 @Composable
-private fun LoadingScreen(isPl: Boolean) {
+private fun LoadingScreen(displayName: String, isPl: Boolean) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -113,7 +120,7 @@ private fun LoadingScreen(isPl: Boolean) {
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
-                "Saab 9-3 WIS",
+                displayName,
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
                 color = SaabBlue
@@ -131,11 +138,12 @@ private fun LoadingScreen(isPl: Boolean) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsAndSetupScreen(
     ui: WisUiState,
     isInitialSetup: Boolean,
+    onSelectProfile: (SaabProfile) -> Unit,
     onPickDb: (android.net.Uri) -> Unit,
     onPickZip: (android.net.Uri) -> Unit,
     onPickFtDb: (android.net.Uri) -> Unit,
@@ -149,6 +157,7 @@ private fun SettingsAndSetupScreen(
     onClearError: () -> Unit
 ) {
     val isPl = ui.language == "pl"
+    val p = ui.activeProfile
 
     BackHandler(enabled = onDismiss != null && !ui.isImporting) {
         onDismiss?.invoke()
@@ -170,8 +179,8 @@ private fun SettingsAndSetupScreen(
                 title = {
                     Text(
                         when {
-                            isInitialSetup && isPl -> "Saab 9-3 WIS — Konfiguracja"
-                            isInitialSetup -> "Saab 9-3 WIS — Setup"
+                            isInitialSetup && isPl -> "${p.displayName} — Konfiguracja"
+                            isInitialSetup -> "${p.displayName} — Setup"
                             isPl -> "Ustawienia aplikacji"
                             else -> "App Settings"
                         },
@@ -199,6 +208,34 @@ private fun SettingsAndSetupScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        if (isPl) "Model / profil WIS" else "WIS model / profile",
+                        fontWeight = FontWeight.SemiBold,
+                        color = SaabBlue
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SaabProfile.entries.forEach { profile ->
+                            val ready = ui.profileStatuses[profile]?.isReady == true
+                            val marker = if (ready) " ✓" else ""
+                            FilterChip(
+                                selected = profile == ui.activeProfile,
+                                enabled = !ui.isImporting,
+                                onClick = { onSelectProfile(profile) },
+                                label = { Text("${profile.shortLabel}$marker") }
+                            )
+                        }
+                    }
+                }
+            }
+
             if (!isInitialSetup) {
                 DisplaySettingsCard(
                     ui = ui,
@@ -255,7 +292,7 @@ private fun SettingsAndSetupScreen(
             }
 
             SetupCard(
-                title = if (isPl) "1. Baza indeksów i wyszukiwarki (wis.db)" else "1. Index & search database (wis.db)",
+                title = if (isPl) "1. Baza indeksów i wyszukiwarki (${p.dbName})" else "1. Index & search database (${p.dbName})",
                 statusText = if (ui.setup.hasDb) {
                     "OK (${ui.setup.dbSizeMb} MB)"
                 } else {
@@ -263,16 +300,16 @@ private fun SettingsAndSetupScreen(
                 },
                 isDone = ui.setup.hasDb,
                 buttonLabel = if (ui.setup.hasDb) {
-                    if (isPl) "Podmień wis.db" else "Replace wis.db"
+                    if (isPl) "Podmień ${p.dbName}" else "Replace ${p.dbName}"
                 } else {
-                    if (isPl) "Wybierz wis.db" else "Select wis.db"
+                    if (isPl) "Wybierz ${p.dbName}" else "Select ${p.dbName}"
                 },
                 enabled = !ui.isImporting,
                 onClick = { dbLauncher.launch(arrayOf("*/*")) }
             )
 
             SetupCard(
-                title = if (isPl) "2. Archiwum procedur i rysunków (wis_assets.zip)" else "2. Procedures & images archive (wis_assets.zip)",
+                title = if (isPl) "2. Archiwum procedur i rysunków (${p.zipName})" else "2. Procedures & images archive (${p.zipName})",
                 statusText = if (ui.setup.hasZip) {
                     "OK (${ui.setup.zipSizeMb} MB)"
                 } else {
@@ -280,9 +317,9 @@ private fun SettingsAndSetupScreen(
                 },
                 isDone = ui.setup.hasZip,
                 buttonLabel = if (ui.setup.hasZip) {
-                    if (isPl) "Podmień wis_assets.zip" else "Replace wis_assets.zip"
+                    if (isPl) "Podmień ${p.zipName}" else "Replace ${p.zipName}"
                 } else {
-                    if (isPl) "Wybierz wis_assets.zip" else "Select wis_assets.zip"
+                    if (isPl) "Wybierz ${p.zipName}" else "Select ${p.zipName}"
                 },
                 enabled = !ui.isImporting,
                 onClick = { zipLauncher.launch(arrayOf("*/*")) }
@@ -290,9 +327,9 @@ private fun SettingsAndSetupScreen(
 
             SetupCard(
                 title = if (isPl) {
-                    "3. FaultTrace — diagnostyka DTC (wis_ft.db, opcjonalnie)"
+                    "3. FaultTrace — diagnostyka DTC (${p.ftDbName}, opcjonalnie)"
                 } else {
-                    "3. FaultTrace — DTC diagnostics (wis_ft.db, optional)"
+                    "3. FaultTrace — DTC diagnostics (${p.ftDbName}, optional)"
                 },
                 statusText = if (ui.setup.hasFtDb) {
                     "OK (${ui.setup.ftDbSizeMb} MB)"
@@ -301,9 +338,9 @@ private fun SettingsAndSetupScreen(
                 },
                 isDone = ui.setup.hasFtDb,
                 buttonLabel = if (ui.setup.hasFtDb) {
-                    if (isPl) "Podmień wis_ft.db" else "Replace wis_ft.db"
+                    if (isPl) "Podmień ${p.ftDbName}" else "Replace ${p.ftDbName}"
                 } else {
-                    if (isPl) "Wybierz wis_ft.db" else "Select wis_ft.db"
+                    if (isPl) "Wybierz ${p.ftDbName}" else "Select ${p.ftDbName}"
                 },
                 enabled = !ui.isImporting,
                 onClick = { ftLauncher.launch(arrayOf("*/*")) }
@@ -312,10 +349,10 @@ private fun SettingsAndSetupScreen(
             if (ui.isImporting) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(ui.importLabel, style = MaterialTheme.typography.bodySmall)
-                    val p = ui.importProgress
-                    if (p != null) {
+                    val progress = ui.importProgress
+                    if (progress != null) {
                         LinearProgressIndicator(
-                            progress = { p },
+                            progress = { progress },
                             modifier = Modifier.fillMaxWidth()
                         )
                     } else {
@@ -976,7 +1013,7 @@ private fun WisMainScreen(vm: WisViewModel) {
                         Text(
                             text = when {
                                 ui.showFaultTrace -> "FaultTrace · MY ${ui.selectedYear}"
-                                else -> ui.displayCurrentDocTitle() ?: "Saab 9-3 WIS · MY ${ui.selectedYear}"
+                                else -> ui.displayCurrentDocTitle() ?: "${ui.activeProfile.displayName} · MY ${ui.selectedYear}"
                             },
                             color = Color.White,
                             fontSize = 15.sp,
@@ -992,11 +1029,48 @@ private fun WisMainScreen(vm: WisViewModel) {
                         }
                         TextButton(onClick = { vm.toggleLanguage() }) {
                             Text(
-                                ui.language.uppercase(),
+                                ui.language.uppercase(Locale.ROOT),
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp
                             )
+                        }
+                        var profileMenuOpen by remember { mutableStateOf(false) }
+                        Box {
+                            TextButton(onClick = { profileMenuOpen = true }) {
+                                Text(
+                                    "${ui.activeProfile.shortLabel} ▾",
+                                    color = Color(0xFFBFDBFE),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    maxLines = 1
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = profileMenuOpen,
+                                onDismissRequest = { profileMenuOpen = false }
+                            ) {
+                                SaabProfile.entries.forEach { profile ->
+                                    val ready = ui.profileStatuses[profile]?.isReady == true
+                                    val prefix = when {
+                                        profile == ui.activeProfile -> "● "
+                                        ready -> "✓ "
+                                        else -> "○ "
+                                    }
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                "$prefix${profile.shortLabel}" +
+                                                    if (!ready) (if (isPl) " (brak danych)" else " (no data)") else ""
+                                            )
+                                        },
+                                        onClick = {
+                                            profileMenuOpen = false
+                                            vm.switchProfile(profile)
+                                        }
+                                    )
+                                }
+                            }
                         }
                         TextButton(
                             onClick = {
@@ -1031,31 +1105,33 @@ private fun WisMainScreen(vm: WisViewModel) {
                     .fillMaxSize()
                     .padding(padding)
             ) {
-                WisWebView(
-                    assetLoader = assetLoader,
-                    currentLanguage = ui.language,
-                    textScalePercent = ui.textScalePercent,
-                    imageScalePercent = ui.imageScalePercent,
-                    fitToScreen = ui.fitToScreen,
-                    onWebViewReady = { webViewRef = it },
-                    onCanGoBackChanged = { canGoBack = it },
-                    onPageTitleChanged = { url, title -> vm.updateTitleFromWebView(url, title) },
-                    onCategoryLink = { code -> vm.openCategoryFromLink(code) },
-                    onUnsupportedMedia = { name ->
-                        Toast.makeText(
-                            context,
-                            if (isPl) "Format nieobsługiwany w WebView: $name" else "Unsupported format in WebView: $name",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    },
-                    onExternalBlocked = {
-                        Toast.makeText(
-                            context,
-                            if (isPl) "Link zewnętrzny (aplikacja działa offline)" else "External link (offline mode)",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                )
+                key(ui.activeProfile) {
+                    WisWebView(
+                        assetLoader = assetLoader,
+                        currentLanguage = ui.language,
+                        textScalePercent = ui.textScalePercent,
+                        imageScalePercent = ui.imageScalePercent,
+                        fitToScreen = ui.fitToScreen,
+                        onWebViewReady = { webViewRef = it },
+                        onCanGoBackChanged = { canGoBack = it },
+                        onPageTitleChanged = { url, title -> vm.updateTitleFromWebView(url, title) },
+                        onCategoryLink = { code -> vm.openCategoryFromLink(code) },
+                        onUnsupportedMedia = { name ->
+                            Toast.makeText(
+                                context,
+                                if (isPl) "Format nieobsługiwany w WebView: $name" else "Unsupported format in WebView: $name",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onExternalBlocked = {
+                            Toast.makeText(
+                                context,
+                                if (isPl) "Link zewnętrzny (aplikacja działa offline)" else "External link (offline mode)",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    )
+                }
 
                 if (ui.docLoadToken == null && !ui.showFaultTrace) {
                     Column(
@@ -1067,7 +1143,7 @@ private fun WisMainScreen(vm: WisViewModel) {
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            "Saab 9-3 (9440) WIS",
+                            ui.activeProfile.displayName,
                             fontWeight = FontWeight.Bold,
                             fontSize = 20.sp,
                             color = SaabBlue
@@ -1282,10 +1358,10 @@ private fun FaultTraceScreen(
                     ) {
                         Text(
                             if (isPl) {
-                                if (ui.ftAllYears) "Brak kodów DTC w bazie wis_ft.db."
+                                if (ui.ftAllYears) "Brak kodów DTC w bazie ${ui.activeProfile.ftDbName}."
                                 else "Brak kodów DTC dla rocznika MY ${ui.selectedYear}."
                             } else {
-                                if (ui.ftAllYears) "No DTC codes in wis_ft.db."
+                                if (ui.ftAllYears) "No DTC codes in ${ui.activeProfile.ftDbName}."
                                 else "No DTC codes for MY ${ui.selectedYear}."
                             },
                             color = Color(0xFF64748B)
@@ -1383,7 +1459,10 @@ private fun FaultTraceScreen(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                 )
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(ui.ftResults) { hit ->
+                    itemsIndexed(
+                        items = ui.ftResults,
+                        key = { idx, hit -> "res_${hit.modelYear}_${hit.ecmName}_${hit.entryId}_$idx" }
+                    ) { _, hit ->
                         val isOk = hit.resolveStatus == "ok"
                         val missingSuffix = if (!isOk) {
                             if (isPl) " [brak procedury]" else " [no procedure]"
@@ -1448,15 +1527,26 @@ private fun FaultTraceScreen(
                 }
             }
 
+            var ftWebView by remember { mutableStateOf<WebView?>(null) }
+            DisposableEffect(Unit) {
+                onDispose {
+                    ftWebView?.stopLoading()
+                    ftWebView?.destroy()
+                    ftWebView = null
+                }
+            }
+
             val htmlContent = remember(
                 node.stepZip,
                 node.nodeId,
-                node.bodyText,
-                node.question,
-                node.assets,
+                ui.language,
                 ui.imageScalePercent
             ) {
                 buildFtHtml(node, ui.imageScalePercent)
+            }
+
+            val nodeRenderKey = remember(node.stepZip, node.nodeId, ui.language, ui.imageScalePercent) {
+                "${node.stepZip}:${node.nodeId}:${ui.language}:${ui.imageScalePercent}"
             }
 
             val textScaleRef = rememberUpdatedState(ui.textScalePercent)
@@ -1471,6 +1561,7 @@ private fun FaultTraceScreen(
                         settings.javaScriptEnabled = false
                         settings.allowFileAccess = false
                         settings.allowContentAccess = false
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         settings.builtInZoomControls = true
                         settings.displayZoomControls = false
                         settings.supportZoom()
@@ -1479,16 +1570,16 @@ private fun FaultTraceScreen(
                             override fun shouldInterceptRequest(
                                 view: WebView,
                                 request: WebResourceRequest
-                            ): WebResourceResponse? {
-                                return assetLoader.shouldInterceptRequest(request.url)
-                            }
+                            ): WebResourceResponse? = assetLoader.shouldInterceptRequest(request.url)
                         }
+                        ftWebView = this
                     }
                 },
                 update = { wv ->
                     wv.settings.textZoom = ui.textScalePercent.coerceIn(70, 220)
-                    if (wv.tag != htmlContent) {
-                        wv.tag = htmlContent
+                    if (wv.tag != nodeRenderKey) {
+                        wv.tag = nodeRenderKey
+                        wv.scrollTo(0, 0)
                         wv.loadDataWithBaseURL(
                             "https://appassets.androidplatform.net/ft/",
                             htmlContent,
@@ -1505,7 +1596,7 @@ private fun FaultTraceScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 260.dp)
+                        .heightIn(max = 150.dp)
                         .verticalScroll(rememberScrollState())
                         .background(Color(0xFFF8FAFC))
                         .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1583,11 +1674,6 @@ private fun escapeHtml(raw: String): String = raw
 
 private fun buildFtHtml(node: FtNodeDetail, imageScalePercent: Int): String {
     val imgPct = imageScalePercent.coerceIn(25, 100)
-    val maxVhCss = if (imgPct < 100) {
-        "max-height:${(imgPct * 0.85f).toInt()}vh;object-fit:contain;"
-    } else {
-        ""
-    }
     val bodyEsc = escapeHtml(node.bodyText)
     val qEsc = escapeHtml(node.question)
     val imgs = node.assets.joinToString("\n") { key ->
@@ -1604,13 +1690,12 @@ private fun buildFtHtml(node: FtNodeDetail, imageScalePercent: Int): String {
             body { font-family: sans-serif; font-size: 15px; line-height: 1.5; color: #1e293b; padding: 12px; margin: 0; }
             .q { margin-top: 16px; padding: 12px; background: #eff6ff; border-left: 4px solid #1e3a5f; font-weight: 600; }
             .ft-img { margin: 12px 0; text-align: center; }
-            .ft-img img { max-width: ${imgPct}%; height: auto; ${maxVhCss} border: 1px solid #e2e8f0; border-radius: 6px; }
+            .ft-img img { width: ${imgPct}%; max-width: 100%; height: auto; display: inline-block; border: 1px solid #e2e8f0; border-radius: 6px; box-sizing: border-box; }
           </style>
         </head>
         <body>
           <div>$bodyEsc</div>
-          $imgs
-          ${if (qEsc.isNotBlank()) "<div class=\"q\">$qEsc</div>" else ""}
+          $imgs${if (qEsc.isNotBlank()) "<div class=\"q\">$qEsc</div>" else ""}
         </body>
         </html>
     """.trimIndent()
@@ -1634,12 +1719,7 @@ private fun applyDisplaySettingsToWebView(
     val wv = webView ?: return
     wv.settings.textZoom = textScalePercent.coerceIn(70, 220)
     val imgPct = imageScalePercent.coerceIn(25, 100)
-    val maxVhCss = if (imgPct < 100) {
-        "max-height:${(imgPct * 0.85f).toInt()}vh !important;object-fit:contain !important;"
-    } else {
-        ""
-    }
-    val css = "img{max-width:${imgPct}% !important;height:auto !important;${maxVhCss}}"
+    val css = "img{max-width:${imgPct}% !important;height:auto !important;}"
     val viewportJs = if (fitToScreen) {
         "var vm=document.querySelector('meta[name=\"viewport\"]');" +
             "if(!vm){vm=document.createElement('meta');vm.name='viewport';vm.setAttribute('data-wis-injected','1');(document.head||document.documentElement).appendChild(vm);vm.content='width=device-width,initial-scale=1.0';}"
@@ -1691,6 +1771,7 @@ private fun WisWebView(
                 settings.domStorageEnabled = false
                 settings.allowFileAccess = false
                 settings.allowContentAccess = false
+                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 settings.builtInZoomControls = true
                 settings.displayZoomControls = false
                 settings.supportZoom()
@@ -1726,7 +1807,7 @@ private fun WisWebView(
                             onExternalBlocked()
                             return true
                         }
-                        val path = uri.path.orEmpty().lowercase()
+                        val path = uri.path.orEmpty().lowercase(Locale.ROOT)
                         val frag = uri.fragment.orEmpty()
                         if (path == "/wis/index.html" && frag.contains("cat/")) {
                             val catCode = frag.substringAfter("cat/").substringBefore("/")

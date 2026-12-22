@@ -180,6 +180,7 @@ class WisDatabase private constructor(
         val args = mutableListOf(year)
         for (tok in tokens) {
             val pat = "%$tok%"
+            val folded = TextSanitizer.foldPolish(tok)
             whereParts.append(" AND (LOWER(title) LIKE ?")
             args.add(pat)
             if (hasSeTitlePl) {
@@ -192,8 +193,13 @@ class WisDatabase private constructor(
                 whereParts.append(" OR LOWER(crumb_pl) LIKE ?")
                 args.add(pat)
             }
-            whereParts.append(" OR LOWER(meta) LIKE ?)")
+            whereParts.append(" OR LOWER(meta) LIKE ?")
             args.add(pat)
+            if (folded != tok) {
+                whereParts.append(" OR LOWER(meta) LIKE ?")
+                args.add("%$folded%")
+            }
+            whereParts.append(")")
         }
 
         val firstPat = "%${tokens[0]}%"
