@@ -1918,10 +1918,10 @@ private fun applyDisplaySettingsToWebView(
             ""
         }
     val viewportJs = if (fitToScreen) {
-        "var vm=document.querySelector('meta[name="viewport"]');" +
+        "var vm=document.querySelector('meta[name=\"viewport\"]');" +
             "if(!vm){vm=document.createElement('meta');vm.name='viewport';vm.setAttribute('data-wis-injected','1');(document.head||document.documentElement).appendChild(vm);vm.content='width=device-width,initial-scale=1.0';}"
     } else {
-        "var vm=document.querySelector('meta[data-wis-injected="1"]');if(vm){vm.remove();}"
+        "var vm=document.querySelector('meta[data-wis-injected=\"1\"]');if(vm){vm.remove();}"
     }
     val blurJs = if (enableBackdropBlur && padTop > 0) {
         "var gb=document.getElementById('wis-glass-bar');" +
