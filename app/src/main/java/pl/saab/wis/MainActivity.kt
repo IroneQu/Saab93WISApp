@@ -35,11 +35,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -648,6 +651,9 @@ private fun WisMainScreen(vm: WisViewModel) {
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val listState = rememberLazyListState()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var drawerSearchCanFocus by remember { mutableStateOf(false) }
     var yearMenuOpen by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
@@ -665,6 +671,16 @@ private fun WisMainScreen(vm: WisViewModel) {
         if (ui.pendingDrawerOpen) {
             drawerState.open()
             vm.consumeDrawerOpen()
+        }
+    }
+
+    LaunchedEffect(drawerState.targetValue, ui.drawerTab, ui.showFaultTrace) {
+        drawerSearchCanFocus = false
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        if (drawerState.targetValue == DrawerValue.Open && ui.drawerTab == 0) {
+            withFrameNanos { }
+            drawerSearchCanFocus = true
         }
     }
 
@@ -842,7 +858,8 @@ private fun WisMainScreen(vm: WisViewModel) {
                             onValueChange = { vm.onSearchChanged(it) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .focusProperties { canFocus = drawerSearchCanFocus },
                             singleLine = true,
                             placeholder = {
                                 Text(
@@ -1235,6 +1252,7 @@ private fun WisMainScreen(vm: WisViewModel) {
                     FaultTraceScreen(
                         ui = ui,
                         assetLoader = assetLoader,
+                        isDrawerOpen = drawerState.targetValue == DrawerValue.Open,
                         onQueryChanged = { vm.onFtSearchChanged(it) },
                         onToggleAllYears = { vm.toggleFtAllYears() },
                         onToggleEcm = { vm.toggleFtEcm(it) },
@@ -1500,6 +1518,7 @@ private sealed class FtTreeRow(val key: String) {
 private fun FaultTraceScreen(
     ui: WisUiState,
     assetLoader: WebViewAssetLoader,
+    isDrawerOpen: Boolean = false,
     onQueryChanged: (String) -> Unit,
     onToggleAllYears: () -> Unit,
     onToggleEcm: (String) -> Unit,
@@ -1512,13 +1531,27 @@ private fun FaultTraceScreen(
     onClose: () -> Unit
 ) {
     val isPl = ui.language == "pl"
+    val node = ui.ftCurrentNode
+    val isSearchVisible = node == null
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var ftSearchCanFocus by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isSearchVisible, isDrawerOpen) {
+        ftSearchCanFocus = false
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        if (isSearchVisible && !isDrawerOpen) {
+            withFrameNanos { }
+            ftSearchCanFocus = true
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.White)
     ) {
-        val node = ui.ftCurrentNode
         if (node == null) {
             Row(
                 modifier = Modifier
@@ -1530,7 +1563,9 @@ private fun FaultTraceScreen(
                 OutlinedTextField(
                     value = ui.ftQuery,
                     onValueChange = onQueryChanged,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusProperties { canFocus = ftSearchCanFocus && !isDrawerOpen },
                     singleLine = true,
                     placeholder = {
                         Text(
