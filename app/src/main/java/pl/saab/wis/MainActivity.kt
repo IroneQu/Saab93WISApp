@@ -63,7 +63,7 @@ private val SaabBlue = Color(0xFF1E3A5F)
 private val SaabGreen = Color(0xFF15803D)
 private val SaabHighlight = Color(0xFFFDE68A)
 private val SaabActiveBg = Color(0xFFDBEAFE)
-private val CompactBarHeight = 42.dp
+private val CompactBarHeight = 50.dp
 
 class MainActivity : ComponentActivity() {
     private val vm: WisViewModel by viewModels()
@@ -736,7 +736,7 @@ private fun WisMainScreen(vm: WisViewModel) {
         targetValue = if (isTopBarVisible || ui.docLoadToken == null || ui.showFaultTrace) {
             0f
         } else {
-            -with(LocalDensity.current) { barTotalHeight.toPx() }
+            -with(LocalDensity.current) { (barTotalHeight + 1.dp).toPx() }
         },
         animationSpec = tween(durationMillis = 180),
         label = "topBarOffset"
@@ -763,7 +763,7 @@ private fun WisMainScreen(vm: WisViewModel) {
                 imageScalePercent = ui.imageScalePercent,
                 fitToScreen = ui.fitToScreen,
                 topOverlayHeightDp = if (ui.fitToScreen) barTotalHeightDp else 0,
-                enableBackdropBlur = useGlassOverlay
+                enableBackdropBlur = false
             )
         }
     }
@@ -1209,7 +1209,7 @@ private fun WisMainScreen(vm: WisViewModel) {
                         imageScalePercent = ui.imageScalePercent,
                         fitToScreen = ui.fitToScreen,
                         topOverlayHeightDp = if (ui.fitToScreen) barTotalHeightDp else 0,
-                        enableBackdropBlur = useGlassOverlay,
+                        enableBackdropBlur = false,
                         onWebViewReady = { webViewRef = it },
                         onCanGoBackChanged = { canGoBack = it },
                         onPageTitleChanged = { url, title -> vm.updateTitleFromWebView(url, title) },
@@ -1374,8 +1374,8 @@ private fun CompactWisTopBar(
     val barBrush = when {
         useGlassOverlay -> Brush.verticalGradient(
             listOf(
-                SaabBlue.copy(alpha = 0.80f),
-                SaabBlue.copy(alpha = 0.66f)
+                SaabBlue.copy(alpha = 0.94f),
+                SaabBlue.copy(alpha = 0.88f)
             )
         )
         hasOpenDoc -> Brush.verticalGradient(
@@ -1404,7 +1404,7 @@ private fun CompactWisTopBar(
         ) {
             CompactBarAction(
                 label = "☰",
-                fontSize = 18.sp,
+                fontSize = 20.sp,
                 fontWeight = FontWeight.Normal,
                 horizontalPadding = 8.dp,
                 onClick = onOpenDrawer
@@ -1412,7 +1412,7 @@ private fun CompactWisTopBar(
             Text(
                 text = title,
                 color = Color.White,
-                fontSize = 13.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1423,7 +1423,7 @@ private fun CompactWisTopBar(
             if (canGoBack) {
                 CompactBarAction(
                     label = "‹",
-                    fontSize = 22.sp,
+                    fontSize = 24.sp,
                     fontWeight = FontWeight.Normal,
                     horizontalPadding = 5.dp,
                     onClick = onBack
@@ -1431,7 +1431,7 @@ private fun CompactWisTopBar(
             }
             CompactBarAction(
                 label = language.uppercase(Locale.ROOT),
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 horizontalPadding = 5.dp,
                 onClick = onToggleLanguage
             )
@@ -1439,7 +1439,7 @@ private fun CompactWisTopBar(
                 CompactBarAction(
                     label = "${activeProfile.shortLabel} ▾",
                     color = Color(0xFFBFDBFE),
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     horizontalPadding = 4.dp,
                     onClick = { profileMenuOpen = true }
                 )
@@ -1472,7 +1472,7 @@ private fun CompactWisTopBar(
             CompactBarAction(
                 label = if (showFaultTrace) "WIS" else "FT",
                 color = if (hasFtDb || showFaultTrace) Color(0xFFFDE047) else Color(0xFF94A3B8),
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 horizontalPadding = 5.dp,
                 onClick = onToggleFaultTrace
             )
@@ -1480,7 +1480,7 @@ private fun CompactWisTopBar(
                 CompactBarAction(
                     label = if (isBookmarked) "★" else "☆",
                     color = if (isBookmarked) Color(0xFFFDE047) else Color.White,
-                    fontSize = 17.sp,
+                    fontSize = 19.sp,
                     fontWeight = FontWeight.Normal,
                     horizontalPadding = 5.dp,
                     onClick = onToggleBookmark
@@ -1488,7 +1488,7 @@ private fun CompactWisTopBar(
             }
             CompactBarAction(
                 label = "⚙",
-                fontSize = 16.sp,
+                fontSize = 18.sp,
                 fontWeight = FontWeight.Normal,
                 horizontalPadding = 6.dp,
                 onClick = onOpenSettings
@@ -1514,7 +1514,7 @@ private fun CompactBarAction(
 ) {
     Box(
         modifier = Modifier
-            .height(34.dp)
+            .height(40.dp)
             .clip(RoundedCornerShape(6.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = horizontalPadding),
@@ -2101,16 +2101,7 @@ private fun applyDisplaySettingsToWebView(
     } else {
         "var vm=document.querySelector('meta[data-wis-injected=\"1\"]');if(vm){vm.remove();}"
     }
-    val blurJs = if (enableBackdropBlur && padTop > 0) {
-        "var gb=document.getElementById('wis-glass-bar');" +
-            "if(!gb){gb=document.createElement('div');gb.id='wis-glass-bar';" +
-            "gb.style.cssText='position:fixed;top:0;left:0;right:0;pointer-events:none;z-index:2147483647;" +
-            "-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);background:transparent;';" +
-            "(document.body||document.documentElement).appendChild(gb);}" +
-            "gb.style.height='${padTop}px';"
-    } else {
-        "var gb=document.getElementById('wis-glass-bar');if(gb){gb.remove();}"
-    }
+    val blurJs = "var gb=document.getElementById('wis-glass-bar');if(gb){gb.remove();}"
     val js = "(function(){$viewportJs" +
         "var id='wis-display-tuning';var s=document.getElementById(id);" +
         "if(!s){s=document.createElement('style');s.id=id;(document.head||document.documentElement).appendChild(s);}" +
