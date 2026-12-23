@@ -1903,14 +1903,16 @@ private fun FaultTraceScreen(
             val htmlContent = remember(
                 node.stepZip,
                 node.nodeId,
-                ui.language,
+                node.bodyText,
+                node.question,
+                node.assets,
                 ui.imageScalePercent
             ) {
                 buildFtHtml(node, ui.imageScalePercent)
             }
 
-            val nodeRenderKey = remember(node.stepZip, node.nodeId, ui.language, ui.imageScalePercent) {
-                "${node.stepZip}:${node.nodeId}:${ui.language}:${ui.imageScalePercent}"
+            val nodeRenderKey = remember(node.stepZip, node.nodeId, htmlContent) {
+                Triple(node.stepZip, node.nodeId, htmlContent)
             }
 
             val textScaleRef = rememberUpdatedState(ui.textScalePercent)
