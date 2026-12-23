@@ -22,6 +22,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -35,7 +36,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -653,7 +656,8 @@ private fun WisMainScreen(vm: WisViewModel) {
     val listState = rememberLazyListState()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    var drawerSearchCanFocus by remember { mutableStateOf(false) }
+    val drawerSearchFocusRequester = remember { FocusRequester() }
+    var drawerSearchArmed by remember { mutableStateOf(false) }
     var yearMenuOpen by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
@@ -675,12 +679,17 @@ private fun WisMainScreen(vm: WisViewModel) {
     }
 
     LaunchedEffect(drawerState.targetValue, ui.drawerTab, ui.showFaultTrace) {
-        drawerSearchCanFocus = false
+        drawerSearchArmed = false
         focusManager.clearFocus(force = true)
+        webViewRef?.clearFocus()
         keyboardController?.hide()
-        if (drawerState.targetValue == DrawerValue.Open && ui.drawerTab == 0) {
+    }
+
+    LaunchedEffect(drawerSearchArmed) {
+        if (drawerSearchArmed && drawerState.targetValue == DrawerValue.Open && ui.drawerTab == 0) {
             withFrameNanos { }
-            drawerSearchCanFocus = true
+            runCatching { drawerSearchFocusRequester.requestFocus() }
+            keyboardController?.show()
         }
     }
 
@@ -853,28 +862,48 @@ private fun WisMainScreen(vm: WisViewModel) {
                     }
 
                     if (ui.drawerTab == 0) {
-                        OutlinedTextField(
-                            value = ui.searchQuery,
-                            onValueChange = { vm.onSearchChanged(it) },
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 6.dp)
-                                .focusProperties { canFocus = drawerSearchCanFocus },
-                            singleLine = true,
-                            placeholder = {
-                                Text(
-                                    if (isPl) "Szukaj: P0300, B207, 110 Nm..."
-                                    else "Search: P0300, B207, 110 Nm..."
-                                )
-                            },
-                            trailingIcon = {
-                                if (ui.searchQuery.isNotEmpty()) {
-                                    TextButton(onClick = { vm.onSearchChanged("") }) {
-                                        Text("×", fontSize = 18.sp)
+                        ) {
+                            OutlinedTextField(
+                                value = ui.searchQuery,
+                                onValueChange = { vm.onSearchChanged(it) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusProperties { canFocus = drawerSearchArmed }
+                                    .focusRequester(drawerSearchFocusRequester),
+                                readOnly = !drawerSearchArmed,
+                                singleLine = true,
+                                placeholder = {
+                                    Text(
+                                        if (isPl) "Szukaj: P0300, B207, 110 Nm..."
+                                        else "Search: P0300, B207, 110 Nm..."
+                                    )
+                                },
+                                trailingIcon = {
+                                    if (ui.searchQuery.isNotEmpty()) {
+                                        TextButton(onClick = { vm.onSearchChanged("") }) {
+                                            Text("×", fontSize = 18.sp)
+                                        }
                                     }
                                 }
+                            )
+                            if (!drawerSearchArmed) {
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .padding(end = if (ui.searchQuery.isNotEmpty()) 64.dp else 0.dp)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) {
+                                            drawerSearchArmed = true
+                                        }
+                                )
                             }
-                        )
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1535,15 +1564,20 @@ private fun FaultTraceScreen(
     val isSearchVisible = node == null
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    var ftSearchCanFocus by remember { mutableStateOf(false) }
+    val ftSearchFocusRequester = remember { FocusRequester() }
+    var ftSearchArmed by remember { mutableStateOf(false) }
 
     LaunchedEffect(isSearchVisible, isDrawerOpen) {
-        ftSearchCanFocus = false
+        ftSearchArmed = false
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
-        if (isSearchVisible && !isDrawerOpen) {
+    }
+
+    LaunchedEffect(ftSearchArmed) {
+        if (ftSearchArmed && isSearchVisible && !isDrawerOpen) {
             withFrameNanos { }
-            ftSearchCanFocus = true
+            runCatching { ftSearchFocusRequester.requestFocus() }
+            keyboardController?.show()
         }
     }
 
@@ -1560,27 +1594,44 @@ private fun FaultTraceScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
-                    value = ui.ftQuery,
-                    onValueChange = onQueryChanged,
-                    modifier = Modifier
-                        .weight(1f)
-                        .focusProperties { canFocus = ftSearchCanFocus && !isDrawerOpen },
-                    singleLine = true,
-                    placeholder = {
-                        Text(
-                            if (isPl) "Kod DTC lub moduł: P0300, B1927, ACC..."
-                            else "DTC code or module: P0300, B1927, ACC..."
-                        )
-                    },
-                    trailingIcon = {
-                        if (ui.ftQuery.isNotEmpty()) {
-                            TextButton(onClick = { onQueryChanged("") }) {
-                                Text("×", fontSize = 18.sp)
+                Box(modifier = Modifier.weight(1f)) {
+                    OutlinedTextField(
+                        value = ui.ftQuery,
+                        onValueChange = onQueryChanged,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusProperties { canFocus = ftSearchArmed && !isDrawerOpen }
+                            .focusRequester(ftSearchFocusRequester),
+                        readOnly = !ftSearchArmed || isDrawerOpen,
+                        singleLine = true,
+                        placeholder = {
+                            Text(
+                                if (isPl) "Kod DTC lub moduł: P0300, B1927, ACC..."
+                                else "DTC code or module: P0300, B1927, ACC..."
+                            )
+                        },
+                        trailingIcon = {
+                            if (ui.ftQuery.isNotEmpty()) {
+                                TextButton(onClick = { onQueryChanged("") }) {
+                                    Text("×", fontSize = 18.sp)
+                                }
                             }
                         }
+                    )
+                    if (!ftSearchArmed && !isDrawerOpen) {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .padding(end = if (ui.ftQuery.isNotEmpty()) 64.dp else 0.dp)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    ftSearchArmed = true
+                                }
+                        )
                     }
-                )
+                }
                 TextButton(onClick = onClose) {
                     Text(if (isPl) "Zamknij" else "Close")
                 }
