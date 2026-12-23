@@ -1,6 +1,6 @@
-# SaabWisApp
+# Workshop Information System App
 
-Przeglądarka dokumentacji serwisowej Saab WIS i diagnostyki FaultTrace (DTC) dla Androida (offline, EN/PL).
+Przeglądarka dokumentacji serwisowej WIS i diagnostyki FaultTrace (DTC) dla Androida (offline, EN/PL).
 
 ## Obsługiwane profile i nazwy plików
 
