@@ -1,4 +1,4 @@
-# Workshop Information System App
+# WIS Viewer
 
 Przeglądarka dokumentacji serwisowej WIS i diagnostyki FaultTrace (DTC) dla Androida (offline, EN/PL).
 
